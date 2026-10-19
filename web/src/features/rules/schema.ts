@@ -57,7 +57,8 @@ export function normalizeHost(value: string) {
   return v
 }
 
-function isValidHost(value: string) {
+/** IP literal or host name; alias names, self and node IDs are host names too. */
+export function isValidHost(value: string) {
   const v = normalizeHost(value)
   if (!v || /\s/.test(v)) return false
   if (v.includes(":")) return isIPv6(v)

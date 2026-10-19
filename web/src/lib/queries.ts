@@ -44,6 +44,9 @@ export const qk = {
   users: ["users"] as const,
   tenants: ["tenants"] as const,
   ownTenant: ["tenant"] as const,
+  cluster: ["cluster"] as const,
+  node: ["node"] as const,
+  aliases: ["aliases"] as const,
 }
 
 export const authStateQuery = queryOptions({
@@ -188,5 +191,15 @@ export function useOwnTenant(enabled = true) {
     queryFn: api.tenants.own,
     enabled,
     refetchInterval: enabled ? 30_000 : false,
+  })
+}
+
+/** Alias table and built-in names; readable by administrators and members. */
+export function useAliases(enabled = true) {
+  return useQuery({
+    queryKey: qk.aliases,
+    queryFn: api.aliases.list,
+    enabled,
+    staleTime: 30_000,
   })
 }

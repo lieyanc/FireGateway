@@ -1,16 +1,17 @@
 import type {
-  ApiErrorBody,
-  NodeInfo,
-  NodeConfig,
-  ClusterStatus,
-  ClusterConnectionInfo,
-  ClusterConnectionInput,
   Account,
+  AliasInput,
+  AliasList,
+  AliasView,
+  ApiErrorBody,
   ApiToken,
   AuthState,
   BatchAction,
   BatchResult,
   ChangeSummary,
+  ClusterConnectionInfo,
+  ClusterConnectionInput,
+  ClusterStatus,
   Connection,
   DnsCache,
   DnsEntry,
@@ -21,6 +22,7 @@ import type {
   LogLevelInfo,
   MetricRange,
   MetricSeries,
+  NodeInfo,
   Overview,
   Rule,
   RuleView,
@@ -116,25 +118,6 @@ function sharedRuleMutation(method: string, path: string) {
   )
 }
 
-/** Writes to state the cluster replicates; each carries an Idempotency-Key. */
-function replicatedWrite(method: string, path: string) {
-  return (
-    sharedRuleMutation(method, path) ||
-    (method !== "GET" &&
-      (path === "/api/auth/setup" ||
-        path === "/api/auth/password" ||
-        path.startsWith("/api/auth/tokens") ||
-        path.startsWith("/api/users") ||
-        path.startsWith("/api/tenants")))
-  )
-}
-
-function newRequestId() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(24)), (v) =>
-    v.toString(16).padStart(2, "0")
-  ).join("")
-}
-
 export async function request<T>(
   method: string,
   path: string,
@@ -142,7 +125,6 @@ export async function request<T>(
     body?: unknown
     query?: Query
     signal?: AbortSignal
-    requestId?: string
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: "application/json" }
@@ -157,9 +139,6 @@ export async function request<T>(
       await snapshot.text()
     }
     if (ruleVersion) headers["If-Match"] = ruleVersion
-  }
-  if (replicatedWrite(method, path)) {
-    headers["Idempotency-Key"] = options.requestId ?? newRequestId()
   }
   const init: RequestInit = {
     method,
@@ -215,16 +194,19 @@ export const api = {
     testPeer: () =>
       post<{ connected: boolean; nodeId: string }>("/api/cluster/test-peer"),
     status: () => get<ClusterStatus>("/api/cluster"),
-    bootstrap: () => post<{ initialized: boolean }>("/api/cluster/bootstrap"),
+    /** Moves the router's ingress to `target`; failover mode only. */
     switchover: (target: string) =>
       post<ClusterStatus>("/api/cluster/switchover", { target }),
-    promote: () =>
-      post<ClusterStatus>("/api/cluster/promote", { confirm: true }),
-    rejoin: () => post<ClusterStatus>("/api/cluster/rejoin", { confirm: true }),
   },
   node: {
     get: () => get<NodeInfo>("/api/node"),
-    update: (node: NodeConfig) => put<NodeInfo>("/api/node", node),
+    clearOverrides: () => del<NodeInfo>("/api/node/overrides"),
+  },
+  aliases: {
+    list: () => get<AliasList>("/api/aliases"),
+    save: (name: string, body: AliasInput) =>
+      put<AliasView>(`/api/aliases/${enc(name)}`, body),
+    remove: (name: string) => del<void>(`/api/aliases/${enc(name)}`),
   },
   auth: {
     state: () => get<AuthState>("/api/auth/state"),

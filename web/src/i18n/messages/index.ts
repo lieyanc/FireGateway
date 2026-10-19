@@ -1,5 +1,6 @@
 import type { MessagePath } from "@/i18n/define"
 import { access } from "@/i18n/messages/access"
+import { aliases } from "@/i18n/messages/aliases"
 import { cluster } from "@/i18n/messages/cluster"
 import { connection } from "@/i18n/messages/connection"
 import { auth } from "@/i18n/messages/auth"
@@ -13,6 +14,7 @@ import { traffic } from "@/i18n/messages/traffic"
 
 const namespaces = {
   access,
+  aliases,
   cluster,
   connection,
   common,

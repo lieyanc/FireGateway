@@ -10,6 +10,7 @@ export const settings = defineMessages({
       system: "System",
       dns: "DNS",
       cluster: "Cluster",
+      aliases: "Aliases",
       update: "Update",
       about: "About",
     },
@@ -86,7 +87,7 @@ export const settings = defineMessages({
       reload: {
         title: "Configuration file",
         description:
-          "Re-read local settings and the standalone rule snapshot. Cluster rules are replicated directly between nodes.",
+          "Re-read local settings and the rule file, e.g. after editing them by hand.",
         action: "Reload from disk",
         success: "Config reloaded",
         summary: "{added} added, {updated} updated, {removed} removed",
@@ -245,7 +246,8 @@ export const settings = defineMessages({
       tokens: "API 令牌",
       system: "系统",
       dns: "DNS",
-      cluster: "主备集群",
+      cluster: "集群",
+      aliases: "别名",
       update: "更新",
       about: "关于",
     },

@@ -63,6 +63,7 @@ export const common = defineMessages({
       error: "Error",
       stopped: "Stopped",
       suspended: "Suspended",
+      remote: "On another node",
     },
     ruleType: {
       tcp: "TCP",
@@ -168,6 +169,7 @@ export const common = defineMessages({
       error: "异常",
       stopped: "已停止",
       suspended: "已挂起",
+      remote: "在其他节点",
     },
     ruleType: {
       tcp: "TCP",

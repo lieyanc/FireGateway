@@ -11,9 +11,18 @@ import {
 } from "@/components/ui/popover"
 import { useI18n } from "@/i18n"
 import { useSession } from "@/lib/queries"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { useRuleStats } from "@/lib/stats-store"
 import type { RuleView } from "@/lib/types"
-import { formatListen, formatTarget } from "@/features/rules/utils"
+import {
+  formatListen,
+  formatTarget,
+  remoteNode,
+} from "@/features/rules/utils"
 
 // Each cell subscribes to its own slice of the stats stream, so a 1 Hz tick
 // re-renders these cells only, never the whole table.
@@ -28,6 +37,23 @@ export function RuleStateCell({ rule }: { rule: RuleView }) {
   const { t } = useI18n()
   const state = useLiveRuleState(rule)
   const failures = rule.runtime.failures ?? []
+
+  if (state === "remote") {
+    const node =
+      remoteNode(rule.runtime) ?? t("rules.remote.unknownNode")
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span className="inline-flex" tabIndex={0}>
+            <RuleStateBadge state={state} />
+          </span>
+        </TooltipTrigger>
+        <TooltipContent className="max-w-72">
+          {t("rules.remote.hint", { node })}
+        </TooltipContent>
+      </Tooltip>
+    )
+  }
 
   if (failures.length === 0 || state === "stopped" || state === "running") {
     return <RuleStateBadge state={state} />

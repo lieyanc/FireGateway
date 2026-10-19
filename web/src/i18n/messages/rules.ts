@@ -40,6 +40,11 @@ export const rules = defineMessages({
       error: "No listener could start",
       hint: "Free the port or change the rule, then restart it.",
     },
+    remote: {
+      title: "Runs on another node",
+      hint: "Listens on the address of {node}, so it runs only there. Its traffic and connections show on {node}’s web interface.",
+      unknownNode: "the other node",
+    },
     toast: {
       enabled: "Rule “{name}” enabled",
       disabled: "Rule “{name}” disabled",
@@ -160,7 +165,9 @@ export const rules = defineMessages({
       single: "Single port",
       range: "Port range",
       localHost: "Listen address",
-      localHostHint: "0.0.0.0 listens on all IPv4 interfaces, :: on all IPv6 interfaces.",
+      localHostHint:
+        "0.0.0.0 listens on all IPv4 interfaces, :: on all IPv6 interfaces. Also accepts an IP, host name, alias, self or a node ID; a rule listening on the other node’s address runs only there.",
+      hostKinds: "IP address, host name, alias, self or a node ID.",
       localPort: "Listen port",
       targetHost: "Target host",
       targetHostPlaceholder: "e.g. 192.168.1.10 or example.com",
@@ -312,6 +319,11 @@ export const rules = defineMessages({
       error: "所有监听均未能启动",
       hint: "请释放被占用的端口或修改规则，然后重启该规则。",
     },
+    remote: {
+      title: "在其他节点运行",
+      hint: "监听地址属于 {node}，因此只在该节点运行；其流量与连接请在 {node} 的管理界面查看。",
+      unknownNode: "另一台节点",
+    },
     toast: {
       enabled: "已启用规则“{name}”",
       disabled: "已停用规则“{name}”",
@@ -426,7 +438,9 @@ export const rules = defineMessages({
       single: "单个端口",
       range: "端口段",
       localHost: "监听地址",
-      localHostHint: "0.0.0.0 监听所有 IPv4 网卡，:: 监听所有 IPv6 网卡。",
+      localHostHint:
+        "0.0.0.0 监听所有 IPv4 网卡，:: 监听所有 IPv6 网卡。也可填写 IP、主机名、别名、self 或节点 ID；监听对端地址的规则只在对端运行。",
+      hostKinds: "可填写 IP 地址、主机名、别名、self 或节点 ID。",
       localPort: "监听端口",
       targetHost: "目标主机",
       targetHostPlaceholder: "例如 192.168.1.10 或 example.com",

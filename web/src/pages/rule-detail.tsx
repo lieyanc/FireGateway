@@ -5,6 +5,7 @@ import {
   CircleAlertIcon,
   PencilIcon,
   RotateCwIcon,
+  ServerIcon,
   SearchXIcon,
   Trash2Icon,
   TriangleAlertIcon,
@@ -51,7 +52,12 @@ import {
   useRestartRule,
   useSetRuleEnabled,
 } from "@/features/rules/use-rule-mutations"
-import { formatListen, formatTarget, portCount } from "@/features/rules/utils"
+import {
+  formatListen,
+  formatTarget,
+  portCount,
+  remoteNode,
+} from "@/features/rules/utils"
 import { useI18n } from "@/i18n"
 import { isApiError } from "@/lib/api"
 import { useHistoryMetrics, useRule } from "@/lib/queries"
@@ -123,6 +129,7 @@ function RuleDetail({ id }: { id: string }) {
     <PageContainer>
       <DetailHeader rule={view} />
       <FailuresAlert rule={view} />
+      <RemoteAlert rule={view} />
       <LiveCounters rule={view} />
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="min-w-0 lg:col-span-2">
@@ -223,6 +230,20 @@ function DetailHeader({ rule }: { rule: RuleView }) {
         }}
       />
     </div>
+  )
+}
+
+function RemoteAlert({ rule }: { rule: RuleView }) {
+  const { t } = useI18n()
+  const stats = useRuleStats(rule.id)
+  if ((stats?.state ?? rule.runtime.state) !== "remote") return null
+  const node = remoteNode(rule.runtime) ?? t("rules.remote.unknownNode")
+  return (
+    <Alert>
+      <ServerIcon />
+      <AlertTitle>{t("rules.remote.title")}</AlertTitle>
+      <AlertDescription>{t("rules.remote.hint", { node })}</AlertDescription>
+    </Alert>
   )
 }
 

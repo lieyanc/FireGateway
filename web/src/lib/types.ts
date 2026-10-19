@@ -12,7 +12,6 @@ export type ApiErrorCode =
   | "not_initialized"
   | "already_initialized"
   | "unavailable"
-  | "sync_pending"
   | "internal"
   | "not_supported"
 
@@ -130,7 +129,14 @@ export type Rule = {
   limits?: RuleLimits
 }
 
-export type RuleState = "running" | "partial" | "error" | "stopped" | "suspended"
+/** remote: the rule listens on the other cluster node's address and runs there. */
+export type RuleState =
+  | "running"
+  | "partial"
+  | "error"
+  | "stopped"
+  | "suspended"
+  | "remote"
 
 export type Counters = {
   activeConnections: number
@@ -149,6 +155,8 @@ export type RuleFailure = { port: number; error: string }
 export type RuleRuntime = Counters & {
   state: RuleState
   error?: string
+  /** The other cluster node a "remote" rule runs on. */
+  node?: string
   listeners: number
   failures?: RuleFailure[]
   startedAt?: string
@@ -305,6 +313,7 @@ export type Overview = {
     partial: number
     error: number
     suspended?: number
+    remote?: number
   }
   totals: Counters
   configPath?: string
@@ -388,13 +397,19 @@ export type RulesEvent = {
   id?: string
 }
 
-// ---- Node-local overrides and upstream-router HA ----
+// ---- Cluster ----
+
+/** failover: the router sends traffic to one node; active: both forward. */
+export type ClusterMode = "failover" | "active"
+
 export type ClusterConnection = {
   id: string
   peerId: string
   peerPort: number
   peerToken: string
-  initialWriter: string
+  mode: ClusterMode
+  /** Node that takes the router's ingress first; failover mode only. */
+  primary: string
   address: string
   peerAddress: string
   routerUrl: string
@@ -413,67 +428,99 @@ export type ClusterConnectionInfo = ClusterConnectionInput & {
   peerTokenConfigured: boolean
   routerPasswordConfigured: boolean
   restartRequired: boolean
+  /** Node ID, cluster ID and peer ID are fixed while the cluster runs. */
   identityLocked: boolean
 }
-export type NodeConfig = {
+
+/** How one shared rule resolves on this node. */
+export type RulePlacement = {
   id: string
-  ruleOverrides: Record<
-    string,
-    {
-      localHost?: string
-      targetHost?: string
-      localPort?: number
-      targetPort?: number
-    }
-  >
+  localHost: string
+  targetHost: string
+  /** The other node the rule runs on instead of this one. */
+  node?: string
+  error?: string
 }
 export type NodeInfo = {
-  node: NodeConfig
+  id: string
   addresses: string[]
+  rules: RulePlacement[]
+  /** Rules with per-node overrides of earlier releases; no longer applied. */
+  legacyOverrides: string[]
   rulesFile: string
-  effectiveRules: Rule[]
 }
-export type ClusterRole = "primary" | "backup" | "standalone"
+
+export type ClusterRole = "primary" | "backup" | "active" | "standalone"
 export type ClusterSync =
-  "unpaired" | "synced" | "syncing" | "waiting" | "local_only" | "conflict"
+  | "synced"
+  | "syncing"
+  | "offline"
+  | "error"
+  | "standalone"
 export type ClusterIssue = { code: string; message?: string }
 export type ClusterStatus = {
   enabled: boolean
   nodeId: string
   peerId?: string
   clusterId?: string
-  initialWriter?: string
-  paired: boolean
-  /** The primary edits shared rules and keeps the router pointing at itself. */
+  mode: ClusterMode | "standalone"
+  /** Configured preferred node; failover mode only. */
+  primary?: string
   role: ClusterRole
-  /** The router currently sends new connections to this node. */
+  /** This node forwards new connections. */
   serving: boolean
-  /** Every active rule is bound on this node. */
+  /** Every active rule that runs here is bound. */
   ready: boolean
   sync: ClusterSync
-  /** Shared rules can be edited through this node. */
-  writable: boolean
   peer: {
-    state: "online" | "offline" | "error" | "unknown" | ""
-    role?: "primary" | "backup"
+    state: "online" | "offline" | "error" | "unknown"
+    role?: "primary" | "backup" | "active"
     ready: boolean
     serving: boolean
   }
   ingress: {
-    state: "observed" | "switching" | "unavailable" | "unknown" | ""
-    /** Node id the router points at; "" when the address is unknown. */
+    /** "none" in active mode and standalone. */
+    state: "observed" | "switching" | "unavailable" | "unknown" | "none"
+    /** Node id the router points at; absent when the address is unknown. */
     owner?: string
     address?: string
   }
   issues: ClusterIssue[]
   details: {
-    epoch: number
-    peerEpoch: number
     revision: number
-    peerRevision: number
     checksum: string
     peerChecksum?: string
-    pendingUpdateId?: string
+    digest?: string
+    peerDigest?: string
+    epoch: number
+    peerEpoch: number
     lastSync?: string
   }
+}
+
+// ---- Aliases ----
+
+export type AliasNode = { id: string; address?: string; self: boolean }
+
+export type AliasInput = {
+  address?: string
+  /** Address per node ID; nodes without one use `address`. */
+  nodes?: Record<string, string>
+  remark?: string
+}
+
+export type AliasView = AliasInput & {
+  name: string
+  /** What the name stands for on each node. */
+  resolved: Record<string, string>
+  /** Nodes where the name cannot be resolved. */
+  errors?: Record<string, string>
+  /** A rule or alias that refers to this one. */
+  usedBy?: string
+}
+
+export type AliasList = {
+  nodes: AliasNode[]
+  builtin: AliasView[]
+  items: AliasView[]
 }

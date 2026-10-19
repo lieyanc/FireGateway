@@ -23,6 +23,13 @@ import {
   FieldLegend,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -30,7 +37,13 @@ import { setRestartRequired } from "@/features/settings/restart"
 import { useI18n } from "@/i18n"
 import { api, isApiError } from "@/lib/api"
 import { toastError } from "@/lib/errors"
-import type { ClusterConnection, ClusterConnectionInfo } from "@/lib/types"
+import type {
+  ClusterConnection,
+  ClusterConnectionInfo,
+  ClusterMode,
+} from "@/lib/types"
+
+const MODES: ClusterMode[] = ["failover", "active"]
 
 const queryKey = ["cluster-connection"]
 const defaults: ClusterConnection = {
@@ -38,7 +51,8 @@ const defaults: ClusterConnection = {
   peerId: "",
   peerPort: 9091,
   peerToken: "",
-  initialWriter: "",
+  mode: "failover",
+  primary: "",
   address: "",
   peerAddress: "",
   routerUrl: "",
@@ -124,9 +138,10 @@ function ConnectionForm({ info }: { info: ClusterConnectionInfo }) {
     onError: (error) => toastError(error, t),
   })
   const busy = save.isPending || test.isPending
+  const failover = draft.mode !== "active"
   type TextKey = Exclude<
     keyof ClusterConnection,
-    "redirects" | "peerPort" | "pollInterval" | "failoverAfter"
+    "redirects" | "peerPort" | "pollInterval" | "failoverAfter" | "mode"
   >
   const textField = (
     key: TextKey,
@@ -249,11 +264,61 @@ function ConnectionForm({ info }: { info: ClusterConnectionInfo }) {
                       placeholder: "gateway-b",
                       locked: true,
                     })}
-                    {textField("initialWriter", {
-                      placeholder: "gateway-a",
-                      locked: true,
-                      hint: t("connection.writerHint"),
-                    })}
+                  </FieldGroup>
+                </FieldSet>
+                <FieldSet>
+                  <FieldLegend>{t("connection.traffic")}</FieldLegend>
+                  <FieldDescription>
+                    {t("connection.trafficHint")}
+                  </FieldDescription>
+                  <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                    <Field
+                      data-disabled={busy}
+                      data-invalid={errorField === "cluster.mode"}
+                    >
+                      <FieldLabel htmlFor="connection-mode">
+                        {t("connection.mode")}
+                      </FieldLabel>
+                      <Select
+                        value={draft.mode}
+                        disabled={busy}
+                        onValueChange={(value) => {
+                          setDraft((current) => ({
+                            ...current,
+                            mode: value as ClusterMode,
+                          }))
+                          setErrorField("")
+                        }}
+                      >
+                        <SelectTrigger
+                          id="connection-mode"
+                          className="w-full"
+                          aria-invalid={errorField === "cluster.mode"}
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {MODES.map((mode) => (
+                            <SelectItem key={mode} value={mode}>
+                              {t(`connection.mode_${mode}`)}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <FieldDescription>
+                        {t(
+                          `connection.modeHint_${failover ? "failover" : "active"}`
+                        )}
+                      </FieldDescription>
+                      {errorField === "cluster.mode" && (
+                        <FieldError>{fieldMessage}</FieldError>
+                      )}
+                    </Field>
+                    {failover &&
+                      textField("primary", {
+                        placeholder: nodeId || "gateway-a",
+                        hint: t("connection.primaryHint"),
+                      })}
                   </FieldGroup>
                 </FieldSet>
                 <FieldSet>
@@ -302,90 +367,114 @@ function ConnectionForm({ info }: { info: ClusterConnectionInfo }) {
                       configured: info.peerTokenConfigured,
                       hint: t("connection.tokenHint"),
                     })}
-                  </FieldGroup>
-                </FieldSet>
-                <FieldSet>
-                  <FieldLegend>{t("connection.upstream")}</FieldLegend>
-                  <FieldDescription>
-                    {t("connection.upstreamHint")}
-                  </FieldDescription>
-                  <FieldGroup className="grid gap-4 sm:grid-cols-2">
-                    {textField("routerUrl", {
-                      placeholder: "https://192.168.1.1/ubus",
-                    })}
-                    {textField("username")}
-                    {textField("password", {
-                      secret: true,
-                      configured: info.routerPasswordConfigured,
-                    })}
-                    {textField("caFile", {
-                      optional: true,
-                      hint: t("connection.caHint"),
-                    })}
                     <Field
                       data-disabled={busy}
-                      data-invalid={errorField === "cluster.redirects"}
+                      data-invalid={errorField === "cluster.pollInterval"}
                     >
-                      <FieldLabel htmlFor="connection-redirects">
-                        {t("connection.redirects")}
+                      <FieldLabel htmlFor="connection-pollInterval">
+                        {t("connection.pollInterval")}
                       </FieldLabel>
                       <Input
-                        id="connection-redirects"
-                        value={redirects}
+                        id="connection-pollInterval"
+                        type="number"
                         required
+                        step={1}
+                        min={1}
+                        max={5}
+                        value={draft.pollInterval}
                         disabled={busy}
-                        aria-invalid={errorField === "cluster.redirects"}
-                        placeholder="dmz"
+                        aria-invalid={errorField === "cluster.pollInterval"}
                         onChange={(event) => {
-                          setRedirects(event.target.value)
+                          setDraft((current) => ({
+                            ...current,
+                            pollInterval: Number(event.target.value),
+                          }))
                           setErrorField("")
                         }}
                       />
-                      <FieldDescription>
-                        {t("connection.redirectsHint")}
-                      </FieldDescription>
-                      {errorField === "cluster.redirects" && (
+                      {errorField === "cluster.pollInterval" && (
                         <FieldError>{fieldMessage}</FieldError>
                       )}
                     </Field>
-                    {(["pollInterval", "failoverAfter"] as const).map((key) => (
+                  </FieldGroup>
+                </FieldSet>
+                {failover && (
+                  <FieldSet>
+                    <FieldLegend>{t("connection.upstream")}</FieldLegend>
+                    <FieldDescription>
+                      {t("connection.upstreamHint")}
+                    </FieldDescription>
+                    <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                      {textField("routerUrl", {
+                        placeholder: "https://192.168.1.1/ubus",
+                      })}
+                      {textField("username")}
+                      {textField("password", {
+                        secret: true,
+                        configured: info.routerPasswordConfigured,
+                      })}
+                      {textField("caFile", {
+                        optional: true,
+                        hint: t("connection.caHint"),
+                      })}
                       <Field
-                        key={key}
                         data-disabled={busy}
-                        data-invalid={errorField === `cluster.${key}`}
+                        data-invalid={errorField === "cluster.redirects"}
                       >
-                        <FieldLabel htmlFor={`connection-${key}`}>
-                          {t(`connection.${key}`)}
+                        <FieldLabel htmlFor="connection-redirects">
+                          {t("connection.redirects")}
                         </FieldLabel>
                         <Input
-                          id={`connection-${key}`}
+                          id="connection-redirects"
+                          value={redirects}
+                          required
+                          disabled={busy}
+                          aria-invalid={errorField === "cluster.redirects"}
+                          placeholder="dmz"
+                          onChange={(event) => {
+                            setRedirects(event.target.value)
+                            setErrorField("")
+                          }}
+                        />
+                        <FieldDescription>
+                          {t("connection.redirectsHint")}
+                        </FieldDescription>
+                        {errorField === "cluster.redirects" && (
+                          <FieldError>{fieldMessage}</FieldError>
+                        )}
+                      </Field>
+                      <Field
+                        data-disabled={busy}
+                        data-invalid={errorField === "cluster.failoverAfter"}
+                      >
+                        <FieldLabel htmlFor="connection-failoverAfter">
+                          {t("connection.failoverAfter")}
+                        </FieldLabel>
+                        <Input
+                          id="connection-failoverAfter"
                           type="number"
                           required
                           step={1}
-                          min={
-                            key === "pollInterval"
-                              ? 1
-                              : Math.max(10, 3 * draft.pollInterval)
-                          }
-                          max={key === "pollInterval" ? 5 : 300}
-                          value={draft[key]}
+                          min={Math.max(10, 3 * draft.pollInterval)}
+                          max={300}
+                          value={draft.failoverAfter}
                           disabled={busy}
-                          aria-invalid={errorField === `cluster.${key}`}
+                          aria-invalid={errorField === "cluster.failoverAfter"}
                           onChange={(event) => {
                             setDraft((current) => ({
                               ...current,
-                              [key]: Number(event.target.value),
+                              failoverAfter: Number(event.target.value),
                             }))
                             setErrorField("")
                           }}
                         />
-                        {errorField === `cluster.${key}` && (
+                        {errorField === "cluster.failoverAfter" && (
                           <FieldError>{fieldMessage}</FieldError>
                         )}
                       </Field>
-                    ))}
-                  </FieldGroup>
-                </FieldSet>
+                    </FieldGroup>
+                  </FieldSet>
+                )}
               </>
             )}
           </FieldGroup>

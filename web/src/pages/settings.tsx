@@ -1,5 +1,6 @@
 import { useNavigate, useParams } from "react-router"
 import {
+  BookTextIcon,
   DownloadIcon,
   NetworkIcon,
   GlobeIcon,
@@ -14,6 +15,7 @@ import { PageContainer, PageHeader } from "@/components/common/page-header"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ClusterTab } from "@/features/settings/cluster-tab"
 import { AboutTab } from "@/features/settings/about-tab"
+import { AliasesTab } from "@/features/settings/aliases-tab"
 import { AccountTab } from "@/features/settings/account-tab"
 import { DnsTab } from "@/features/settings/dns-tab"
 import { RestartBanner } from "@/features/settings/restart-banner"
@@ -23,7 +25,15 @@ import { UpdateTab } from "@/features/settings/update-tab"
 import { useI18n } from "@/i18n"
 import { useSession } from "@/lib/queries"
 
-type Tab = "cluster" | "account" | "tokens" | "system" | "dns" | "update" | "about"
+type Tab =
+  | "cluster"
+  | "aliases"
+  | "account"
+  | "tokens"
+  | "system"
+  | "dns"
+  | "update"
+  | "about"
 
 type TabDef = {
   value: Tab
@@ -38,6 +48,7 @@ const TABS: TabDef[] = [
   { value: "tokens", icon: KeyRoundIcon, Content: TokensTab },
   { value: "system", icon: ServerIcon, Content: SystemTab, adminOnly: true },
   { value: "cluster", icon: NetworkIcon, Content: ClusterTab, adminOnly: true },
+  { value: "aliases", icon: BookTextIcon, Content: AliasesTab, adminOnly: true },
   { value: "dns", icon: GlobeIcon, Content: DnsTab, adminOnly: true },
   { value: "update", icon: DownloadIcon, Content: UpdateTab, adminOnly: true },
   { value: "about", icon: InfoIcon, Content: AboutTab },

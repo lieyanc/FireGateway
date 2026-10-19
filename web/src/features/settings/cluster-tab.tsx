@@ -1,9 +1,11 @@
 import * as React from "react"
+import { Link } from "react-router"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronDownIcon,
   CircleAlertIcon,
   CircleCheckIcon,
+  InfoIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -16,131 +18,107 @@ import { Button } from "@/components/ui/button"
 import {
   Card,
   CardAction,
+  CardContent,
+  CardDescription,
   CardHeader,
   CardTitle,
-  CardDescription,
-  CardContent,
-  CardFooter,
 } from "@/components/ui/card"
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
-import {
-  Field,
-  FieldGroup,
-  FieldLabel,
-  FieldDescription,
-} from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
 import { useI18n, type MessageKey } from "@/i18n"
 import { api } from "@/lib/api"
 import { toastError } from "@/lib/errors"
-import { useRules } from "@/lib/queries"
+import { qk, useRules } from "@/lib/queries"
 import type {
   ClusterIssue,
   ClusterStatus,
   ClusterSync,
-  NodeConfig,
   NodeInfo,
+  RulePlacement,
   RuleView,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { ClusterConnectionSettings } from "@/features/settings/cluster-connection"
+import { formatListen, formatTarget } from "@/features/rules/utils"
 
 export function ClusterTab() {
-  const { t } = useI18n()
-  const queryClient = useQueryClient()
   const status = useQuery({
-    queryKey: ["cluster"],
+    queryKey: qk.cluster,
     queryFn: api.cluster.status,
     refetchInterval: 2000,
   })
-  const node = useQuery({ queryKey: ["node"], queryFn: api.node.get })
-  const rules = useRules()
-  const bootstrap = useMutation({
-    mutationFn: api.cluster.bootstrap,
-    onSuccess: () => {
-      toast.success(t("cluster.initialized"))
-      void queryClient.invalidateQueries({ queryKey: ["cluster"] })
-    },
-    onError: (error) => toastError(error, t),
-  })
-  if (status.isError)
-    return (
-      <QueryError error={status.error} onRetry={() => void status.refetch()} />
-    )
-  if (node.isError)
-    return <QueryError error={node.error} onRetry={() => void node.refetch()} />
-  if (rules.isError)
-    return (
-      <QueryError error={rules.error} onRetry={() => void rules.refetch()} />
-    )
-  if (!status.data || !node.data || !rules.data)
-    return <Skeleton className="h-64" />
-  const state = status.data
-  const canPair = state.initialWriter === state.nodeId
   return (
     <div className="flex flex-col gap-4">
-      <ClusterConnectionSettings />
-      <Card>
-        <CardHeader>
-          <CardTitle>{t("cluster.title")}</CardTitle>
-          <CardDescription>{t("cluster.description")}</CardDescription>
-          <CardAction>
-            {state.enabled ? (
-              <SyncBadge sync={state.sync} />
-            ) : (
-              <Badge variant="secondary">{t("cluster.standalone")}</Badge>
-            )}
-          </CardAction>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
-          {state.enabled ? (
-            <>
-              <NodeTiles state={state} />
-              <RouterTarget state={state} />
-              <Issues issues={state.issues ?? []} />
-            </>
-          ) : (
-            <Alert>
-              <AlertDescription>{t("cluster.configure")}</AlertDescription>
-            </Alert>
+      {status.isError ? (
+        <QueryError
+          error={status.error}
+          onRetry={() => void status.refetch()}
+        />
+      ) : !status.data ? (
+        <Skeleton className="h-64" />
+      ) : (
+        <>
+          <StatusCard state={status.data} />
+          {status.data.enabled && status.data.mode === "failover" && (
+            <SwitchoverCard state={status.data} />
           )}
-          <Details state={state} />
-        </CardContent>
-        {state.enabled && !state.paired && (
-          <CardFooter className="flex flex-col items-start gap-3">
-            <p className="text-sm text-muted-foreground">
-              {t("cluster.initHint", { node: state.initialWriter || "—" })}
-            </p>
-            <Button
-              disabled={bootstrap.isPending || !canPair}
-              onClick={() => bootstrap.mutate()}
-            >
-              {bootstrap.isPending && <Spinner data-icon="inline-start" />}
-              {t(
-                bootstrap.isPending
-                  ? "cluster.initializing"
-                  : "cluster.initialize"
-              )}
-            </Button>
-          </CardFooter>
-        )}
-      </Card>
-      {state.enabled && state.paired && <ClusterActions state={state} />}
-      <OverrideForm
-        key={JSON.stringify(node.data.node)}
-        info={node.data}
-        rules={rules.data}
-      />
-      <Alert>
-        <AlertDescription>{t("cluster.forwarding")}</AlertDescription>
-      </Alert>
+        </>
+      )}
+      <NodeRules />
+      <ClusterConnectionSettings />
     </div>
+  )
+}
+
+// ---- Status ----
+
+function StatusCard({ state }: { state: ClusterStatus }) {
+  const { t } = useI18n()
+  const issues = state.issues ?? []
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t("cluster.title")}</CardTitle>
+        <CardDescription>{t(`cluster.modeHint_${state.mode}`)}</CardDescription>
+        <CardAction className="flex flex-wrap justify-end gap-1.5">
+          <Badge variant={state.enabled ? "default" : "secondary"}>
+            {t(`cluster.mode_${state.mode}`)}
+          </Badge>
+          {state.enabled && <SyncBadge sync={state.sync} />}
+        </CardAction>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-4">
+        {state.enabled ? (
+          <>
+            <NodeTiles state={state} />
+            {state.mode === "failover" && <RouterTarget state={state} />}
+            <Issues issues={issues} />
+          </>
+        ) : (
+          <>
+            <Alert>
+              <InfoIcon />
+              <AlertDescription>{t("cluster.standaloneHint")}</AlertDescription>
+            </Alert>
+            {issues.length > 0 && <Issues issues={issues} />}
+          </>
+        )}
+        <Details state={state} />
+      </CardContent>
+    </Card>
   )
 }
 
@@ -150,10 +128,9 @@ const SYNC_VARIANT: Record<
 > = {
   synced: "success",
   syncing: "secondary",
-  waiting: "warning",
-  local_only: "warning",
-  conflict: "destructive",
-  unpaired: "secondary",
+  offline: "warning",
+  error: "destructive",
+  standalone: "secondary",
 }
 
 function SyncBadge({ sync }: { sync: ClusterSync }) {
@@ -165,13 +142,11 @@ function SyncBadge({ sync }: { sync: ClusterSync }) {
   )
 }
 
-type TileState =
-  "serving" | "ready" | "notReady" | "offline" | "error" | "unknown"
+type TileState = "serving" | "standby" | "offline" | "error" | "unknown"
 
 const TILE_STATE_CLASS: Record<TileState, string> = {
   serving: "text-success",
-  ready: "text-foreground",
-  notReady: "text-warning",
+  standby: "text-foreground",
   offline: "text-destructive",
   error: "text-destructive",
   unknown: "text-muted-foreground",
@@ -179,36 +154,33 @@ const TILE_STATE_CLASS: Record<TileState, string> = {
 
 function NodeTiles({ state }: { state: ClusterStatus }) {
   const { t } = useI18n()
-  const local: TileState = state.serving
-    ? "serving"
-    : state.ready
-      ? "ready"
-      : "notReady"
-  const peer: TileState =
-    state.peer.state === "offline"
-      ? "offline"
-      : state.peer.state === "error"
-        ? "error"
-        : state.peer.state !== "online"
-          ? "unknown"
-          : state.peer.serving
-            ? "serving"
-            : state.peer.ready
-              ? "ready"
-              : "notReady"
+  const peerState: TileState =
+    state.peer.state === "online"
+      ? state.peer.serving
+        ? "serving"
+        : "standby"
+      : state.peer.state === "offline" || state.peer.state === "error"
+        ? state.peer.state
+        : "unknown"
+  const preferred = (id?: string) =>
+    state.mode === "failover" && Boolean(id) && id === state.primary
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <NodeTile
         label={t("cluster.thisNode")}
         id={state.nodeId}
         role={state.role === "standalone" ? undefined : state.role}
-        state={local}
+        preferred={preferred(state.nodeId)}
+        state={state.serving ? "serving" : "standby"}
+        notReady={!state.ready}
       />
       <NodeTile
         label={t("cluster.peerNode")}
         id={state.peerId}
         role={state.peer.role}
-        state={peer}
+        preferred={preferred(state.peerId)}
+        state={peerState}
+        notReady={state.peer.state === "online" && !state.peer.ready}
       />
     </div>
   )
@@ -218,12 +190,16 @@ function NodeTile({
   label,
   id,
   role,
+  preferred,
   state,
+  notReady,
 }: {
   label: string
   id?: string
-  role?: "primary" | "backup"
+  role?: "primary" | "backup" | "active"
+  preferred: boolean
   state: TileState
+  notReady: boolean
 }) {
   const { t } = useI18n()
   return (
@@ -237,16 +213,28 @@ function NodeTile({
       <div className="flex items-center justify-between gap-2">
         <span className="text-sm text-muted-foreground">{label}</span>
         {role ? (
-          <Badge variant={role === "primary" ? "default" : "secondary"}>
+          <Badge variant={role === "backup" ? "secondary" : "default"}>
             {t(`cluster.${role}`)}
           </Badge>
         ) : (
           <Badge variant="outline">{t("cluster.roleUnknown")}</Badge>
         )}
       </div>
-      <span className="font-mono font-medium break-all">{id || "—"}</span>
-      <span className={cn("text-sm font-medium", TILE_STATE_CLASS[state])}>
-        {t(`cluster.state_${state}`)}
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-mono font-medium break-all">{id || "—"}</span>
+        {preferred && (
+          <span className="text-xs text-muted-foreground">
+            {t("cluster.preferred")}
+          </span>
+        )}
+      </div>
+      <span className="text-sm font-medium">
+        <span className={TILE_STATE_CLASS[state]}>
+          {t(`cluster.state_${state}`)}
+        </span>
+        {notReady && (
+          <span className="text-warning"> · {t("cluster.notReady")}</span>
+        )}
       </span>
     </div>
   )
@@ -290,29 +278,28 @@ function RouterTarget({ state }: { state: ClusterStatus }) {
 }
 
 const ISSUE_CODES = [
-  "unpaired",
   "peer_offline",
   "peer_error",
   "sync_error",
-  "conflict",
   "not_ready",
   "peer_not_ready",
   "router_unavailable",
   "ingress_error",
   "ingress_unknown",
   "ingress_elsewhere",
-  "local_only",
-  "read_only",
+  "rule_problem",
+  "legacy_overrides",
 ] as const
 type IssueCode = (typeof ISSUE_CODES)[number]
 const SEVERE = new Set<string>([
   "peer_offline",
   "peer_error",
   "sync_error",
-  "conflict",
   "not_ready",
   "ingress_error",
 ])
+/** Issues whose message is prose rather than an identifier or raw error. */
+const PROSE = new Set<string>(["rule_problem"])
 
 function isKnownIssue(code: string): code is IssueCode {
   return (ISSUE_CODES as readonly string[]).includes(code)
@@ -352,10 +339,19 @@ function Issues({ issues }: { issues: ClusterIssue[] }) {
               {!code && <span className="ml-1 font-mono">({issue.code})</span>}
             </AlertTitle>
             <AlertDescription>
-              {code && <p>{t(`cluster.issueHint_${code}`)}</p>}
               {issue.message && (
-                <p className="font-mono text-xs break-all">{issue.message}</p>
+                <p
+                  className={cn(
+                    "break-all",
+                    PROSE.has(issue.code)
+                      ? "text-foreground"
+                      : "font-mono text-xs"
+                  )}
+                >
+                  {issue.message}
+                </p>
               )}
+              {code && <p>{t(`cluster.issueHint_${code}`)}</p>}
             </AlertDescription>
           </Alert>
         )
@@ -367,17 +363,18 @@ function Issues({ issues }: { issues: ClusterIssue[] }) {
 function Details({ state }: { state: ClusterStatus }) {
   const { t, fmt } = useI18n()
   const d = state.details
+  const peer = state.enabled
   const short = (value?: string) =>
     value ? <span title={value}>{value.slice(0, 12)}</span> : "—"
   const rows: [string, React.ReactNode, React.ReactNode][] = [
-    [t("cluster.epoch"), d.epoch ?? "—", state.enabled ? d.peerEpoch : "—"],
-    [
-      t("cluster.revision"),
-      d.revision ?? "—",
-      state.enabled ? d.peerRevision : "—",
-    ],
+    [t("cluster.revision"), d.revision ?? "—", null],
     [t("cluster.checksum"), short(d.checksum), short(d.peerChecksum)],
   ]
+  if (peer) {
+    rows.push([t("cluster.digest"), short(d.digest), short(d.peerDigest)])
+    if (state.mode === "failover")
+      rows.push([t("cluster.epoch"), d.epoch, d.peerEpoch])
+  }
   return (
     <Collapsible>
       <CollapsibleTrigger asChild>
@@ -390,353 +387,311 @@ function Details({ state }: { state: ClusterStatus }) {
         </Button>
       </CollapsibleTrigger>
       <CollapsibleContent className="pt-2">
-        <dl className="grid grid-cols-[auto_1fr_1fr] gap-x-4 gap-y-1 text-sm">
-          <span />
-          <dt className="text-muted-foreground">{t("cluster.local")}</dt>
-          <dt className="text-muted-foreground">{t("cluster.remote")}</dt>
-          {rows.map(([label, local, peer]) => (
+        <dl
+          className={cn(
+            "grid gap-x-4 gap-y-1 text-sm",
+            peer ? "grid-cols-[auto_1fr_1fr]" : "grid-cols-[auto_1fr]"
+          )}
+        >
+          {peer && (
+            <>
+              <span />
+              <dt className="text-muted-foreground">{t("cluster.local")}</dt>
+              <dt className="text-muted-foreground">{t("cluster.remote")}</dt>
+            </>
+          )}
+          {rows.map(([label, local, remote]) => (
             <React.Fragment key={label}>
               <dt className="text-muted-foreground">{label}</dt>
               <dd className="font-mono break-all">{local}</dd>
-              <dd className="font-mono break-all">{peer}</dd>
+              {peer && <dd className="font-mono break-all">{remote ?? ""}</dd>}
             </React.Fragment>
           ))}
         </dl>
-        <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-          {state.clusterId && (
-            <>
-              <dt className="text-muted-foreground">
-                {t("cluster.clusterId")}
-              </dt>
-              <dd className="font-mono break-all">{state.clusterId}</dd>
-            </>
-          )}
-          <dt className="text-muted-foreground">{t("cluster.pending")}</dt>
-          <dd className="font-mono break-all">{d.pendingUpdateId || "—"}</dd>
-          <dt className="text-muted-foreground">{t("cluster.lastSync")}</dt>
-          <dd>{d.lastSync ? fmt.dateTime(d.lastSync) : "—"}</dd>
-        </dl>
+        {peer && (
+          <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+            {state.clusterId && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t("cluster.clusterId")}
+                </dt>
+                <dd className="font-mono break-all">{state.clusterId}</dd>
+              </>
+            )}
+            {state.mode === "failover" && (
+              <>
+                <dt className="text-muted-foreground">
+                  {t("cluster.preferredPrimary")}
+                </dt>
+                <dd className="font-mono break-all">{state.primary || "—"}</dd>
+              </>
+            )}
+            <dt className="text-muted-foreground">{t("cluster.lastSync")}</dt>
+            <dd>{d.lastSync ? fmt.dateTime(d.lastSync) : "—"}</dd>
+          </dl>
+        )}
       </CollapsibleContent>
     </Collapsible>
   )
 }
 
-type Pending =
-  | { kind: "switchover"; target: string; repoint: boolean }
-  | { kind: "promote" }
-  | { kind: "rejoin" }
+// ---- Switchover (failover mode) ----
 
-function ClusterActions({ state }: { state: ClusterStatus }) {
+function SwitchoverCard({ state }: { state: ClusterStatus }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const [pending, setPending] = React.useState<Pending | null>(null)
-  const [open, setOpen] = React.useState(false)
-  const ask = (next: Pending) => {
-    setPending(next)
-    setOpen(true)
-  }
-  const action = useMutation({
-    mutationFn: (p: Pending) =>
-      p.kind === "switchover"
-        ? api.cluster.switchover(p.target)
-        : api.cluster[p.kind](),
-    onSuccess: (data) => {
-      queryClient.setQueryData(["cluster"], data)
-      void queryClient.invalidateQueries({ queryKey: ["cluster"] })
-      void queryClient.invalidateQueries({ queryKey: ["rules"] })
-      toast.success(t("cluster.actionDone"))
+  const [target, setTarget] = React.useState<string | null>(null)
+  const switchover = useMutation({
+    mutationFn: api.cluster.switchover,
+    onSuccess: (data, node) => {
+      queryClient.setQueryData(qk.cluster, data)
+      void queryClient.invalidateQueries({ queryKey: qk.cluster })
+      toast.success(t("cluster.switchDone", { node }))
     },
     onError: (error) => toastError(error, t),
   })
-  const primary = state.role === "primary"
+  // This node owns ingress once it is primary and the router points here.
+  const showLocal = state.role !== "primary" || !state.serving
+  const showPeer = Boolean(state.peerId) && state.peer.role !== "primary"
   const peerOnline = state.peer.state === "online"
-  // A primary that lost the router only re-points it at itself; any other
-  // switch hands over the primary role and needs the peer online and in sync.
-  const repoint = primary && !state.serving
-  const handoverBlocked = !peerOnline
-    ? t("cluster.switchNeedsPeer")
-    : state.sync !== "synced"
-      ? t("cluster.switchNeedsSync")
-      : null
-  const showLocal = !primary || !state.serving
-  const showPeer = primary && Boolean(state.peerId)
-  const localBlocked = repoint ? null : handoverBlocked
-  const busy = action.isPending
-  const dialog = (() => {
-    if (!pending) return null
-    if (pending.kind === "switchover")
-      return pending.repoint
-        ? {
-            title: t("cluster.repointConfirmTitle"),
-            description: t("cluster.repointConfirmDescription"),
-            label: t("cluster.switchConfirm"),
-            destructive: false,
-          }
-        : {
-            title: t("cluster.switchConfirmTitle", { node: pending.target }),
-            description: t("cluster.switchConfirmDescription", {
-              node: pending.target,
-            }),
-            label: t("cluster.switchConfirm"),
-            destructive: false,
-          }
-    return {
-      title: t(`cluster.${pending.kind}ConfirmTitle`),
-      description: t(`cluster.${pending.kind}ConfirmDescription`),
-      label: t(`cluster.${pending.kind}`),
-      destructive: true,
-    }
-  })()
+  const busy = switchover.isPending
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t("cluster.actions")}</CardTitle>
-        <CardDescription>{t("cluster.actionHint")}</CardDescription>
+        <CardTitle>{t("cluster.switchTitle")}</CardTitle>
+        <CardDescription>{t("cluster.switchHint")}</CardDescription>
       </CardHeader>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {showLocal && (
-            <Button
-              disabled={busy || localBlocked !== null}
-              onClick={() =>
-                ask({ kind: "switchover", target: state.nodeId, repoint })
-              }
-            >
+            <Button disabled={busy} onClick={() => setTarget(state.nodeId)}>
               {t("cluster.switchToLocal")}
             </Button>
           )}
           {showPeer && (
             <Button
-              variant="outline"
-              disabled={busy || handoverBlocked !== null}
-              onClick={() =>
-                ask({
-                  kind: "switchover",
-                  target: state.peerId ?? "",
-                  repoint: false,
-                })
-              }
+              variant={showLocal ? "outline" : "default"}
+              disabled={busy || !peerOnline}
+              onClick={() => setTarget(state.peerId ?? null)}
             >
               {t("cluster.switchToPeer")}
             </Button>
           )}
           {busy && <Spinner />}
         </div>
-        {((showLocal && localBlocked) || (showPeer && handoverBlocked)) && (
+        {showPeer && !peerOnline && (
           <p className="text-sm text-muted-foreground">
-            {(showLocal && localBlocked) || handoverBlocked}
+            {t("cluster.switchNeedsPeer")}
           </p>
         )}
-        <Collapsible>
-          <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="sm" className="group w-fit">
-              {t("cluster.advanced")}
-              <ChevronDownIcon
-                data-icon="inline-end"
-                className="transition-transform group-data-[state=open]:rotate-180"
-              />
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className="flex flex-col gap-3 pt-2">
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                variant="destructive"
-                disabled={busy || peerOnline}
-                onClick={() => ask({ kind: "promote" })}
-              >
-                {t("cluster.promote")}
-              </Button>
-              <span className="text-sm text-muted-foreground">
-                {t("cluster.promoteHint")}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <Button
-                variant="outline"
-                disabled={busy || !peerOnline}
-                onClick={() => ask({ kind: "rejoin" })}
-              >
-                {t("cluster.rejoin")}
-              </Button>
-              <span className="text-sm text-muted-foreground">
-                {t("cluster.rejoinHint")}
-              </span>
-            </div>
-          </CollapsibleContent>
-        </Collapsible>
       </CardContent>
       <ConfirmDialog
-        open={open}
-        onOpenChange={setOpen}
-        title={dialog?.title}
-        description={dialog?.description}
-        confirmLabel={dialog?.label}
-        destructive={dialog?.destructive}
-        onConfirm={() => pending && action.mutateAsync(pending)}
+        open={target !== null}
+        onOpenChange={(open) => !open && setTarget(null)}
+        title={t("cluster.switchConfirmTitle", { node: target ?? "" })}
+        description={t("cluster.switchConfirmDescription", {
+          node: target ?? "",
+        })}
+        confirmLabel={t("cluster.switchConfirm")}
+        destructive={false}
+        onConfirm={() => target && switchover.mutateAsync(target)}
       />
     </Card>
   )
 }
 
-type Draft = Record<
-  string,
-  {
-    localHost: string
-    targetHost: string
-    localPort: string
-    targetPort: string
-  }
->
-const empty = { localHost: "", targetHost: "", localPort: "", targetPort: "" }
+// ---- How the shared rules resolve on this node ----
 
-function OverrideForm({ info, rules }: { info: NodeInfo; rules: RuleView[] }) {
+function NodeRules() {
+  const node = useQuery({
+    queryKey: qk.node,
+    queryFn: api.node.get,
+    refetchInterval: 10_000,
+  })
+  const rules = useRules()
+  if (node.isError)
+    return <QueryError error={node.error} onRetry={() => void node.refetch()} />
+  if (!node.data) return <Skeleton className="h-40" />
+  return (
+    <>
+      {node.data.legacyOverrides.length > 0 && (
+        <LegacyOverrides ids={node.data.legacyOverrides} />
+      )}
+      <PlacementCard info={node.data} rules={rules.data ?? []} />
+    </>
+  )
+}
+
+function LegacyOverrides({ ids }: { ids: string[] }) {
   const { t } = useI18n()
   const queryClient = useQueryClient()
-  const [draft, setDraft] = React.useState<Draft>(() =>
-    Object.fromEntries(
-      Object.entries(info.node.ruleOverrides ?? {}).map(([id, value]) => [
-        id,
-        {
-          localHost: value.localHost ?? "",
-          targetHost: value.targetHost ?? "",
-          localPort: value.localPort?.toString() ?? "",
-          targetPort: value.targetPort?.toString() ?? "",
-        },
-      ])
-    )
-  )
-  const save = useMutation({
-    mutationFn: api.node.update,
+  const [confirming, setConfirming] = React.useState(false)
+  const clear = useMutation({
+    mutationFn: api.node.clearOverrides,
     onSuccess: (data) => {
-      queryClient.setQueryData(["node"], data)
-      void queryClient.invalidateQueries({ queryKey: ["cluster"] })
-      void queryClient.invalidateQueries({ queryKey: ["rules"] })
-      toast.success(t("cluster.saved"))
+      queryClient.setQueryData<NodeInfo>(qk.node, data)
+      void queryClient.invalidateQueries({ queryKey: qk.cluster })
+      toast.success(t("cluster.legacyCleared"))
     },
     onError: (error) => toastError(error, t),
   })
-  const invalid = Object.values(draft).some((d) =>
-    [d.localPort, d.targetPort].some(
-      (p) =>
-        p !== "" && (!/^\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535)
-    )
+  return (
+    <Alert>
+      <TriangleAlertIcon className="text-warning" />
+      <AlertTitle>{t("cluster.legacyTitle")}</AlertTitle>
+      <AlertDescription className="flex flex-col items-start gap-2">
+        <span>{t("cluster.legacyHint")}</span>
+        <span className="flex flex-wrap gap-1.5">
+          {ids.map((id) => (
+            <Badge key={id} variant="outline" className="font-mono" asChild>
+              <Link to={`/rules/${encodeURIComponent(id)}`}>{id}</Link>
+            </Badge>
+          ))}
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={clear.isPending}
+          onClick={() => setConfirming(true)}
+        >
+          {t("cluster.legacyClear")}
+        </Button>
+      </AlertDescription>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={t("cluster.legacyConfirmTitle")}
+        description={t("cluster.legacyConfirmDescription", {
+          ids: ids.join(", "),
+        })}
+        confirmLabel={t("cluster.legacyClear")}
+        onConfirm={() => clear.mutateAsync()}
+      />
+    </Alert>
   )
-  function submit(event: React.FormEvent) {
-    event.preventDefault()
-    if (invalid) return
-    const ruleOverrides: NodeConfig["ruleOverrides"] = {}
-    for (const [id, value] of Object.entries(draft)) {
-      const override = {
-        ...(value.localHost.trim()
-          ? { localHost: value.localHost.trim() }
-          : {}),
-        ...(value.targetHost.trim()
-          ? { targetHost: value.targetHost.trim() }
-          : {}),
-        ...(value.localPort ? { localPort: Number(value.localPort) } : {}),
-        ...(value.targetPort ? { targetPort: Number(value.targetPort) } : {}),
-      }
-      if (Object.keys(override).length) ruleOverrides[id] = override
-    }
-    save.mutate({ id: info.node.id, ruleOverrides })
-  }
+}
+
+function PlacementCard({ info, rules }: { info: NodeInfo; rules: RuleView[] }) {
+  const { t } = useI18n()
+  const byId = new Map(rules.map((rule) => [rule.id, rule]))
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t("cluster.overrides")}</CardTitle>
-        <CardDescription>{t("cluster.overridesHint")}</CardDescription>
+        <CardTitle>{t("cluster.placement")}</CardTitle>
+        <CardDescription>{t("cluster.placementHint")}</CardDescription>
       </CardHeader>
-      <form className="contents" onSubmit={submit}>
-        <CardContent className="flex flex-col gap-5">
+      <CardContent className="flex flex-col gap-3">
+        <p className="text-sm text-muted-foreground">
+          {t("cluster.addresses")}:{" "}
+          <span className="font-mono break-all">
+            {info.addresses.join(", ") || "—"}
+          </span>
+        </p>
+        {info.rules.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {t("cluster.localAddresses")}:{" "}
-            <span className="font-mono">{info.addresses.join(", ")}</span>
+            {t("cluster.noRules")}
           </p>
-          {!rules.length && (
-            <p className="text-sm text-muted-foreground">
-              {t("cluster.noRules")}
-            </p>
-          )}
-          {rules.map((rule) => {
-            const value = draft[rule.id] ?? empty
-            return (
-              <FieldGroup key={rule.id}>
-                <p className="font-medium">
-                  {rule.name || rule.id}{" "}
-                  <span className="text-muted-foreground">#{rule.id}</span>
-                </p>
-                <div className="grid gap-4 sm:grid-cols-2">
-                  {(
-                    [
-                      "localHost",
-                      "targetHost",
-                      "localPort",
-                      "targetPort",
-                    ] as const
-                  ).map((field) => {
-                    const port = field.endsWith("Port")
-                    const range = port && Boolean(rule.localPortRange)
-                    const id = `override-${rule.id}-${field}`
-                    const bad =
-                      port &&
-                      value[field] !== "" &&
-                      (!/^\d+$/.test(value[field]) ||
-                        Number(value[field]) < 1 ||
-                        Number(value[field]) > 65535)
-                    return (
-                      <Field key={field} data-invalid={bad || undefined}>
-                        <FieldLabel htmlFor={id}>
-                          {t(`cluster.${field}`)}
-                        </FieldLabel>
-                        <Input
-                          id={id}
-                          value={value[field]}
-                          disabled={range || save.isPending}
-                          aria-invalid={bad}
-                          inputMode={port ? "numeric" : "text"}
-                          placeholder={String(
-                            rule[field] ?? t("cluster.inherit")
-                          )}
-                          onChange={(event) =>
-                            setDraft((d) => ({
-                              ...d,
-                              [rule.id]: {
-                                ...(d[rule.id] ?? empty),
-                                [field]: event.target.value,
-                              },
-                            }))
-                          }
-                        />
-                        <FieldDescription>
-                          {range
-                            ? t("cluster.range")
-                            : `${t("cluster.shared")}: ${rule[field] ?? "—"}`}
-                        </FieldDescription>
-                      </Field>
-                    )
-                  })}
-                </div>
-              </FieldGroup>
-            )
-          })}
-          {invalid && (
-            <Alert variant="destructive">
-              <AlertDescription>{t("cluster.portInvalid")}</AlertDescription>
-            </Alert>
-          )}
-        </CardContent>
-        <CardFooter>
-          <Button
-            type="submit"
-            disabled={save.isPending || invalid || !rules.length}
-          >
-            {save.isPending && <Spinner data-icon="inline-start" />}
-            {t(
-              save.isPending ? "common.actions.saving" : "common.actions.save"
-            )}
-          </Button>
-        </CardFooter>
-      </form>
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>{t("cluster.colRule")}</TableHead>
+                <TableHead>{t("cluster.colListen")}</TableHead>
+                <TableHead>{t("cluster.colTarget")}</TableHead>
+                <TableHead>{t("cluster.colWhere")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {info.rules.map((placement) => (
+                <PlacementRow
+                  key={placement.id}
+                  placement={placement}
+                  rule={byId.get(placement.id)}
+                />
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </CardContent>
     </Card>
+  )
+}
+
+function PlacementRow({
+  placement,
+  rule,
+}: {
+  placement: RulePlacement
+  rule?: RuleView
+}) {
+  const { t } = useI18n()
+  const resolved = rule && {
+    ...rule,
+    localHost: placement.localHost,
+    targetHost: placement.targetHost,
+  }
+  // Shows the shared value under the effective one when they differ, e.g.
+  // an alias and the address it stands for here.
+  const address = (text: string, effective: string, shared?: string) => (
+    <div className="flex flex-col font-mono text-xs">
+      <span className="break-all">{text}</span>
+      {shared && shared !== effective && (
+        <span className="break-all text-muted-foreground">{shared}</span>
+      )}
+    </div>
+  )
+  return (
+    <TableRow>
+      <TableCell className="max-w-48 align-top">
+        <Link
+          to={`/rules/${encodeURIComponent(placement.id)}`}
+          className="block truncate font-medium underline-offset-4 hover:underline"
+        >
+          {rule?.name || placement.id}
+        </Link>
+        {rule?.name && (
+          <span className="block truncate font-mono text-xs text-muted-foreground">
+            {placement.id}
+          </span>
+        )}
+      </TableCell>
+      <TableCell className="align-top">
+        {address(
+          resolved ? formatListen(resolved) : placement.localHost,
+          placement.localHost,
+          rule?.localHost
+        )}
+      </TableCell>
+      <TableCell className="align-top">
+        {address(
+          resolved ? formatTarget(resolved) : placement.targetHost,
+          placement.targetHost,
+          rule?.targetHost
+        )}
+      </TableCell>
+      <TableCell className="align-top">
+        <div className="flex flex-col items-start gap-1">
+          {placement.error ? (
+            <>
+              <Badge variant="destructive">{t("cluster.cannotRun")}</Badge>
+              <span className="text-xs break-all text-destructive">
+                {placement.error}
+              </span>
+            </>
+          ) : placement.node ? (
+            <Badge variant="secondary">
+              {t("cluster.runsOn", { node: placement.node })}
+            </Badge>
+          ) : (
+            <Badge variant="success">{t("cluster.here")}</Badge>
+          )}
+          {rule?.status === "inactive" && (
+            <span className="text-xs text-muted-foreground">
+              {t("cluster.disabled")}
+            </span>
+          )}
+        </div>
+      </TableCell>
+    </TableRow>
   )
 }

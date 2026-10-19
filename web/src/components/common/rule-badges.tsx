@@ -3,6 +3,7 @@ import {
   CircleCheckIcon,
   CircleMinusIcon,
   CirclePauseIcon,
+  ServerIcon,
   TriangleAlertIcon,
 } from "lucide-react"
 
@@ -16,6 +17,7 @@ const STATE_VARIANT = {
   error: "destructive",
   stopped: "secondary",
   suspended: "warning",
+  remote: "outline",
 } as const
 
 const STATE_ICON = {
@@ -24,6 +26,7 @@ const STATE_ICON = {
   error: CircleAlertIcon,
   stopped: CircleMinusIcon,
   suspended: CirclePauseIcon,
+  remote: ServerIcon,
 }
 
 /** Rule runtime state; always icon + label so it never relies on color. */

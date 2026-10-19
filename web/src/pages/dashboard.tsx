@@ -102,17 +102,26 @@ type StateCounts = {
   partial: number
   error: number
   suspended: number
+  remote: number
 }
 
 function countStates(event: StatsEvent | null): StateCounts | undefined {
   if (!event) return undefined
-  const counts = { total: 0, running: 0, partial: 0, error: 0, suspended: 0 }
+  const counts = {
+    total: 0,
+    running: 0,
+    partial: 0,
+    error: 0,
+    suspended: 0,
+    remote: 0,
+  }
   for (const r of Object.values(event.rules)) {
     counts.total++
     if (r.state === "running") counts.running++
     else if (r.state === "partial") counts.partial++
     else if (r.state === "error") counts.error++
     else if (r.state === "suspended") counts.suspended++
+    else if (r.state === "remote") counts.remote++
   }
   return counts
 }
@@ -123,7 +132,11 @@ function RulesCard({ overview }: { overview: Overview | undefined }) {
   const counts: StateCounts | undefined =
     live && live.total > 0
       ? live
-      : overview && { ...overview.rules, suspended: overview.rules.suspended ?? 0 }
+      : overview && {
+          ...overview.rules,
+          suspended: overview.rules.suspended ?? 0,
+          remote: overview.rules.remote ?? 0,
+        }
   const healthy =
     counts && counts.partial === 0 && counts.error === 0 && counts.suspended === 0
 
@@ -145,7 +158,14 @@ function RulesCard({ overview }: { overview: Overview | undefined }) {
       footer={
         counts &&
         (healthy ? (
-          t("dashboard.cards.allHealthy")
+          <>
+            {t("dashboard.cards.allHealthy")}
+            {counts.remote > 0 && (
+              <Badge variant="outline">
+                {t("dashboard.cards.remote", { count: counts.remote })}
+              </Badge>
+            )}
+          </>
         ) : (
           <>
             {counts.partial > 0 && (
@@ -161,6 +181,11 @@ function RulesCard({ overview }: { overview: Overview | undefined }) {
             {counts.suspended > 0 && (
               <Badge variant="warning">
                 {t("dashboard.cards.suspended", { count: counts.suspended })}
+              </Badge>
+            )}
+            {counts.remote > 0 && (
+              <Badge variant="outline">
+                {t("dashboard.cards.remote", { count: counts.remote })}
               </Badge>
             )}
           </>

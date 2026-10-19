@@ -52,6 +52,7 @@ export const RULE_STATES: RuleState[] = [
   "partial",
   "error",
   "suspended",
+  "remote",
   "stopped",
 ]
 
@@ -60,7 +61,13 @@ export const STATE_ORDER: Record<RuleState, number> = {
   partial: 1,
   suspended: 2,
   running: 3,
-  stopped: 4,
+  remote: 4,
+  stopped: 5,
+}
+
+/** Node a "remote" rule runs on. */
+export function remoteNode(runtime: { node?: string }) {
+  return runtime.node
 }
 
 /** Strips the runtime part of a view, e.g. before duplicating or exporting. */

@@ -52,7 +52,13 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { useI18n } from "@/i18n"
 import { api, isApiError } from "@/lib/api"
 import { errorMessage } from "@/lib/errors"
-import { qk, useOwnTenant, useSession, useTenants } from "@/lib/queries"
+import {
+  qk,
+  useAliases,
+  useOwnTenant,
+  useSession,
+  useTenants,
+} from "@/lib/queries"
 import type { Rule, RuleView } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { formatPortRanges } from "@/features/access/utils"
@@ -73,6 +79,7 @@ export type RuleEditorTarget =
 
 const HOST_PICKS = ["0.0.0.0", "127.0.0.1", "::"]
 const FORM_ID = "rule-form"
+const HOSTS_LIST_ID = "rule-host-suggestions"
 // Radix Select rejects empty item values; stands in for "no owner".
 const NO_OWNER = "__none__"
 
@@ -165,6 +172,17 @@ function RuleForm({
   const { isAdmin, isMember } = useSession()
   const tenants = useTenants(isAdmin)
   const ownTenant = useOwnTenant(isMember)
+  const aliases = useAliases(isAdmin || isMember)
+  const hostSuggestions = React.useMemo(
+    () =>
+      [...(aliases.data?.builtin ?? []), ...(aliases.data?.items ?? [])].map(
+        (alias) => ({
+          name: alias.name,
+          label: [...new Set(Object.values(alias.resolved ?? {}))].join(", "),
+        })
+      ),
+    [aliases.data]
+  )
   const [formError, setFormError] = React.useState<string | null>(null)
   const schema = React.useMemo(() => makeRuleSchema(t), [t])
 
@@ -420,8 +438,14 @@ function RuleForm({
                 spellCheck={false}
                 className="font-mono"
                 aria-invalid={invalid("localHost")}
+                list={HOSTS_LIST_ID}
                 {...form.register("localHost")}
               />
+              <datalist id={HOSTS_LIST_ID}>
+                {hostSuggestions.map((host) => (
+                  <option key={host.name} value={host.name} label={host.label} />
+                ))}
+              </datalist>
               <div className="flex flex-wrap gap-1.5">
                 {HOST_PICKS.map((host) => (
                   <Button
@@ -484,9 +508,14 @@ function RuleForm({
                 className="font-mono"
                 placeholder={t("rules.form.targetHostPlaceholder")}
                 aria-invalid={invalid("targetHost")}
+                list={HOSTS_LIST_ID}
                 {...form.register("targetHost")}
               />
-              <FieldError errors={[errors.targetHost]} />
+              {errors.targetHost ? (
+                <FieldError errors={[errors.targetHost]} />
+              ) : (
+                <FieldDescription>{t("rules.form.hostKinds")}</FieldDescription>
+              )}
             </Field>
 
             {mode === "single" ? (
