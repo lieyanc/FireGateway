@@ -5,40 +5,43 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/lieyanc/FireGateway/internal/config"
 	"github.com/lieyanc/FireGateway/internal/gateway"
 )
 
-// Status describes the pair in an operator's terms: which node is primary,
-// who forwards, whether the rules are in sync, and what needs attention.
+// Status describes the cluster in an operator's terms: how traffic is
+// shared, who forwards, whether both nodes hold the same shared state, and
+// what needs attention.
 type Status struct {
-	Enabled       bool   `json:"enabled"`
-	NodeID        string `json:"nodeId"`
-	PeerID        string `json:"peerId,omitempty"`
-	ClusterID     string `json:"clusterId,omitempty"`
-	InitialWriter string `json:"initialWriter,omitempty"`
-	Paired        bool   `json:"paired"`
-	// Role is primary, backup or standalone. The primary edits the shared
-	// rules and keeps the router pointing at itself.
+	Enabled   bool   `json:"enabled"`
+	NodeID    string `json:"nodeId"`
+	PeerID    string `json:"peerId,omitempty"`
+	ClusterID string `json:"clusterId,omitempty"`
+	// Mode is failover, active or standalone.
+	Mode string `json:"mode"`
+	// Primary is the node that takes ingress first in failover mode.
+	Primary string `json:"primary,omitempty"`
+	// Role is primary or backup in failover mode, the node that owns the
+	// router's ingress or the one standing by; active in active mode.
 	Role string `json:"role"`
-	// Serving reports whether the router sends new connections to this node.
+	// Serving reports whether this node forwards new connections.
 	Serving bool `json:"serving"`
-	// Ready reports whether every active rule is bound on this node.
+	// Ready reports whether every active rule that runs here is bound.
 	Ready bool `json:"ready"`
-	// Sync is unpaired, synced, syncing, waiting, local_only or conflict.
-	Sync string `json:"sync"`
-	// Writable reports whether shared rules can be edited through this node.
-	Writable bool          `json:"writable"`
-	Peer     PeerStatus    `json:"peer"`
-	Ingress  IngressStatus `json:"ingress"`
-	Issues   []Issue       `json:"issues"`
-	Details  Details       `json:"details"`
+	// Sync is synced, syncing, offline, error or standalone.
+	Sync    string        `json:"sync"`
+	Peer    PeerStatus    `json:"peer"`
+	Ingress IngressStatus `json:"ingress"`
+	Issues  []Issue       `json:"issues"`
+	Details Details       `json:"details"`
 }
 
 type PeerStatus struct {
@@ -50,32 +53,33 @@ type PeerStatus struct {
 }
 
 type IngressStatus struct {
-	// State is observed, switching, unavailable or unknown.
+	// State is observed, switching, unavailable, unknown, or none in active
+	// mode, where no router is involved.
 	State   string `json:"state"`
 	Owner   string `json:"owner,omitempty"`
 	Address string `json:"address,omitempty"`
 }
 
 // Issue is something the operator should know or fix; Code is stable for
-// clients, Message carries the underlying error.
+// clients, Message carries the details.
 type Issue struct {
 	Code    string `json:"code"`
 	Message string `json:"message,omitempty"`
 }
 
 type Details struct {
-	Epoch           int64      `json:"epoch"`
-	PeerEpoch       int64      `json:"peerEpoch"`
-	Revision        int64      `json:"revision"`
-	PeerRevision    int64      `json:"peerRevision"`
-	Checksum        string     `json:"checksum"`
-	PeerChecksum    string     `json:"peerChecksum,omitempty"`
-	PendingUpdateID string     `json:"pendingUpdateId,omitempty"`
-	LastSync        *time.Time `json:"lastSync,omitempty"`
+	Revision     int64      `json:"revision"`
+	Checksum     string     `json:"checksum"`
+	PeerChecksum string     `json:"peerChecksum,omitempty"`
+	Digest       string     `json:"digest,omitempty"`
+	PeerDigest   string     `json:"peerDigest,omitempty"`
+	Epoch        int64      `json:"epoch"`
+	PeerEpoch    int64      `json:"peerEpoch"`
+	LastSync     *time.Time `json:"lastSync,omitempty"`
 }
 
 // maxClaimTries bounds uncertain router switches per claim, so two nodes
-// that both believe they are primary cannot move ingress back and forth.
+// that both believe they own ingress cannot move it back and forth.
 const maxClaimTries = 3
 
 type Controller struct {
@@ -85,38 +89,37 @@ type Controller struct {
 	mgr       *gateway.Manager
 	cfg       config.ClusterConfig
 	node      string
-	replica   *Replica
+	ledger    *Ledger
 	peer      PeerAPI
 	upstream  Upstream
 	usage     UsageExchange
 	now       func() time.Time
 	server    *http.Server
-	mutator   atomic.Pointer[func(context.Context, Mutation) Reply]
 	kick      chan struct{} // runs the sync loop now
 	nudge     chan struct{} // runs the traffic loop now
 
-	// Lock order: traffic, writes, apply, mu. Only writes is ever held across
-	// a peer call, and the ingress path never takes it, so a slow or absent
-	// peer cannot delay the decision who forwards traffic.
-	writes  sync.Mutex // serializes replicated writes and recovery
-	apply   sync.Mutex // serializes installing rules and binding listeners
-	traffic sync.Mutex // serializes ingress observation and router switches
+	// Lock order: traffic, exchange, apply, owner, mu. Only exchange is held
+	// across a peer call, and the ingress path never takes it, so a slow or
+	// absent peer cannot delay the decision who forwards traffic.
+	traffic  sync.Mutex // serializes ingress observation and router switches
+	exchange sync.Mutex // serializes ledger exchanges with the peer
+	apply    sync.Mutex // serializes installing state and binding listeners
+	owner    sync.Mutex // serializes changes of the traffic owner
 
 	mu             sync.RWMutex
 	link           string // peer link: online, offline, error or unknown
 	syncErr        string
 	lastSync       *time.Time
-	split          bool // both nodes are primary and at least one saved alone
 	ingress        IngressStatus
 	peerInfo       *PeerState
 	offlineSince   time.Time // peer unreachable since
-	unhealthySince time.Time // peer reachable but unable to forward since
+	unhealthySince time.Time // peer owns ingress but cannot forward since
 	peerFault      bool
-	prepared       string    // committed checksum this node's listeners are ready for
-	readyErr       string    // why this node is not ready
-	ingressErr     string    // last router observation or switch failure
-	switchHold     time.Time // an uncertain switch may still roll back until then
-	claimTries     int       // uncertain switches of the current claim
+	prepared       string // checksum of the state this node's listeners are ready for
+	readyErr       string // why this node is not ready
+	ingressErr     string // last router observation or switch failure
+	switchHold     time.Time
+	claimTries     int
 }
 
 // UsageExchange shares per-tenant traffic counts with the peer so quotas
@@ -129,31 +132,108 @@ type UsageExchange interface {
 // SetUsage installs the usage exchange; call it before Run.
 func (c *Controller) SetUsage(u UsageExchange) { c.usage = u }
 
+// NewController opens this node's ledger, upgrading the replication journal
+// of earlier releases, and installs its shared state. upstream may be nil in
+// active mode.
 func NewController(store *config.Store, mgr *gateway.Manager, upstream Upstream, peer PeerAPI) (*Controller, error) {
 	cfg := *store.Get().Cluster
 	node := store.Get().Node.ID
-	release, err := lockJournal(store.Rules().Path() + ".ha.json.lock")
+	path := store.Rules().Path() + ".sync.json"
+	release, err := lockJournal(path + ".lock")
 	if err != nil {
 		return nil, err
 	}
-	r, err := OpenReplica(cfg, node, store.Rules().Path()+".ha.json", store.Rules().Snapshot(), peer)
+	journal := store.Rules().Path() + ".ha.json"
+	seed := Seed{State: store.Rules().Snapshot()}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if seed, err = legacyJournal(journal, seed.State); err != nil {
+			release()
+			return nil, fmt.Errorf("read the replication journal of the previous release: %w", err)
+		}
+	}
+	l, err := OpenLedger(path, node, cfg.ID, seed)
 	if err != nil {
 		release()
 		return nil, err
 	}
-	c := &Controller{release: release, store: store, mgr: mgr, cfg: cfg, node: node, replica: r, peer: peer, upstream: upstream, now: time.Now, kick: make(chan struct{}, 1), nudge: make(chan struct{}, 1), link: "unknown", ingress: IngressStatus{State: "unknown"}}
-	// The durable journal is the only authority after bootstrap, never an
-	// arbitrary rules.json that was edited while the process was stopped.
-	if err = store.Rules().Restore(r.state().Committed); err != nil {
-		release()
-		return nil, err
+	if _, err := os.Stat(journal); err == nil {
+		if err := os.Rename(journal, journal+".migrated"); err != nil {
+			slog.Warn("could not archive the previous replication journal", "path", journal, "err", err)
+		} else {
+			slog.Info("replication journal migrated to the sync ledger", "archive", journal+".migrated")
+		}
 	}
-	store.Rules().SetBackend(r)
+	c := &Controller{release: release, store: store, mgr: mgr, cfg: cfg, node: node, ledger: l, peer: peer, upstream: upstream, now: time.Now, kick: make(chan struct{}, 1), nudge: make(chan struct{}, 1), link: "unknown", ingress: IngressStatus{State: "unknown"}}
+	if !cfg.Failover() {
+		// Both nodes of an active pair forward all the time.
+		c.ingress = IngressStatus{State: "none"}
+		mgr.SetServing(true)
+	}
+	// The ledger is the authority, never a rules.json edited while the
+	// process was stopped. A ledger whose state cannot be installed leaves
+	// the last rules in place; refresh reports why.
+	if err = store.Rules().Restore(l.View()); err != nil {
+		slog.Error("the shared state of the sync ledger is invalid; keeping the current rules", "err", err)
+	}
+	store.Rules().SetBackend(l)
+	l.onChange = c.wake
+	if n := len(store.Local().Node.RuleOverrides); n > 0 {
+		slog.Warn("per-rule node overrides no longer apply; express them with self or aliases, then clear them in the cluster settings", "rules", n)
+	}
 	return c, nil
 }
 
-// wake runs both loops now, e.g. after the peer committed a change or handed
-// this node the primary role.
+// legacyJournal reads the checkpoint of releases with a single configuration
+// writer, if there is one: its committed snapshot, which the peer holds too,
+// seeds the ledger, and the writer keeps the router's ingress.
+func legacyJournal(path string, current config.RuleSet) (Seed, error) {
+	seed := Seed{State: current}
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return seed, nil
+	}
+	if err != nil {
+		return seed, err
+	}
+	var env struct {
+		Checksum string          `json:"checksum"`
+		State    json.RawMessage `json:"state"`
+	}
+	if err = json.Unmarshal(b, &env); err != nil {
+		return seed, err
+	}
+	if digestOf(env.State) != env.Checksum {
+		return seed, errors.New("checksum mismatch")
+	}
+	var old struct {
+		Paired    bool            `json:"paired"`
+		Writer    string          `json:"writer"`
+		Epoch     int64           `json:"epoch"`
+		Claiming  bool            `json:"claiming"`
+		Committed json.RawMessage `json:"committed"`
+	}
+	if err = json.Unmarshal(env.State, &old); err != nil {
+		return seed, err
+	}
+	var version struct {
+		Revision    int64 `json:"revision"`
+		WriterEpoch int64 `json:"writerEpoch"`
+	}
+	_ = json.Unmarshal(old.Committed, &version)
+	state, err := config.ParseRuleSet(old.Committed)
+	if err != nil {
+		return seed, err
+	}
+	state.ClusterID = current.ClusterID
+	// Snapshots were ordered by writer epoch, then revision within it.
+	seed = Seed{State: state, Version: version.WriterEpoch<<24 | max(version.Revision, 1)}
+	if old.Paired && old.Epoch > 0 {
+		seed.Traffic = Traffic{Owner: old.Writer, Epoch: old.Epoch, Claiming: old.Claiming}
+	}
+	return seed, nil
+}
+
+// wake runs both loops now, e.g. after a local edit or a merge.
 func (c *Controller) wake() {
 	for _, ch := range []chan struct{}{c.kick, c.nudge} {
 		select {
@@ -163,23 +243,17 @@ func (c *Controller) wake() {
 	}
 }
 
-// ready reports whether this node can forward the committed rules d.
-func (c *Controller) ready(d replicaDisk) bool {
+// ready reports whether this node's listeners are bound for its current
+// shared state.
+func (c *Controller) ready() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.prepared != "" && c.prepared == d.Committed.Checksum && c.store.Rules().Snapshot().Checksum == d.Committed.Checksum
+	return c.prepared != "" && c.prepared == c.store.Rules().Snapshot().Checksum
 }
 
 func (c *Controller) peerState() PeerState {
-	d := c.replica.state()
-	prepared := ""
-	if c.ready(d) {
-		prepared = d.Committed.Checksum
-	}
-	out := PeerState{NodeID: c.node, PairID: d.PairID, Paired: d.Paired, Writer: d.Writer, Epoch: d.Epoch, Revision: d.Committed.Revision, Checksum: d.Committed.Checksum, PreparedChecksum: prepared, Serving: c.mgr.Serving(), Degraded: d.Degraded, Transferring: d.Transfer != nil}
-	if d.Pending != nil {
-		out.PendingID = d.Pending.ID
-	}
+	snap := c.store.Rules().Snapshot()
+	out := PeerState{NodeID: c.node, Digest: c.ledger.Digest(), Checksum: snap.Checksum, Revision: snap.Revision, Ready: c.ready(), Serving: c.mgr.Serving(), Traffic: c.ledger.Traffic()}
 	if c.usage != nil {
 		out.Usage = c.usage.Local()
 	}
@@ -188,51 +262,55 @@ func (c *Controller) peerState() PeerState {
 
 func (c *Controller) Status() Status {
 	c.mu.RLock()
-	link, syncErr, lastSync, split := c.link, c.syncErr, c.lastSync, c.split
+	link, syncErr, lastSync := c.link, c.syncErr, c.lastSync
 	in, ingressErr, readyErr := c.ingress, c.ingressErr, c.readyErr
-	peer := clone(c.peerInfo)
+	var peer *PeerState
+	if c.peerInfo != nil {
+		p := *c.peerInfo
+		peer = &p
+	}
 	c.mu.RUnlock()
-	d := c.replica.state()
-	out := Status{Enabled: true, NodeID: c.node, PeerID: c.cfg.PeerID, ClusterID: c.cfg.ID, InitialWriter: c.cfg.InitialWriter, Paired: d.Paired, Role: "backup", Serving: c.mgr.Serving(), Ready: c.ready(d), Ingress: in, Peer: PeerStatus{State: link}, Issues: []Issue{}}
-	primary := d.Writer == c.node
-	if primary {
-		out.Role = "primary"
-	}
-	online := link == "online" && peer != nil && peer.PairID == d.PairID
-	if online {
-		out.Peer.Role = "backup"
-		if peer.Writer == peer.NodeID {
-			out.Peer.Role = "primary"
+	t := c.ledger.Traffic()
+	digest := c.ledger.Digest()
+	snap := c.store.Rules().Snapshot()
+	out := Status{Enabled: true, NodeID: c.node, PeerID: c.cfg.PeerID, ClusterID: c.cfg.ID, Mode: c.cfg.Mode, Serving: c.mgr.Serving(), Ready: c.ready(), Ingress: in, Peer: PeerStatus{State: link}, Issues: []Issue{}}
+	online := link == "online" && peer != nil
+	add := func(code, msg string) { out.Issues = append(out.Issues, Issue{code, msg}) }
+	if c.cfg.Failover() {
+		out.Primary = c.cfg.Primary
+		out.Role = "backup"
+		if t.Epoch > 0 && t.Owner == c.node {
+			out.Role = "primary"
 		}
-		out.Peer.Ready = peer.PreparedChecksum != "" && peer.PreparedChecksum == peer.Checksum
-		out.Peer.Serving = peer.Serving
+		if online {
+			out.Peer.Role = "backup"
+			if t.Epoch > 0 && t.Owner == c.cfg.PeerID {
+				out.Peer.Role = "primary"
+			}
+		}
+		if t.Owner == c.node && t.Claiming && in.State == "observed" && in.Owner != c.node {
+			out.Ingress.State = "switching"
+		}
+	} else {
+		out.Role = "active"
+		if online {
+			out.Peer.Role = "active"
+		}
 	}
-	if primary && d.Claiming && in.State == "observed" && in.Owner != c.node {
-		out.Ingress.State = "switching"
+	if online {
+		out.Peer.Ready, out.Peer.Serving = peer.Ready, peer.Serving
 	}
 	switch {
-	case !d.Paired:
-		out.Sync = "unpaired"
-	case split:
-		out.Sync = "conflict"
-	case d.Degraded:
-		out.Sync = "local_only"
-	case d.Pending != nil || d.Transfer != nil:
-		out.Sync = "syncing"
-	case online && peer.Epoch == d.Epoch && peer.Checksum == d.Committed.Checksum:
+	case link == "error":
+		out.Sync = "error"
+	case !online:
+		out.Sync = "offline"
+	case peer.Digest == digest:
 		out.Sync = "synced"
 	default:
-		out.Sync = "waiting"
+		out.Sync = "syncing"
 	}
-	// Mirrors Mutate: the primary needs the peer in step unless it saves
-	// alone; a backup forwards edits to an online primary.
-	agreed := online && peer.Writer == d.Writer && peer.Epoch == d.Epoch
-	out.Writable = d.Paired && d.Transfer == nil && d.Pending == nil && ((primary && (d.Degraded || agreed)) || (!primary && agreed))
 
-	add := func(code, msg string) { out.Issues = append(out.Issues, Issue{code, msg}) }
-	if !d.Paired {
-		add("unpaired", "")
-	}
 	switch link {
 	case "offline":
 		add("peer_offline", syncErr)
@@ -243,318 +321,161 @@ func (c *Controller) Status() Status {
 			add("sync_error", syncErr)
 		}
 	}
-	if split {
-		add("conflict", "")
-	}
-	if d.Paired && !out.Ready {
+	if !out.Ready {
 		add("not_ready", readyErr)
 	}
-	if online && d.Paired && !out.Peer.Ready {
+	if online && !out.Peer.Ready {
 		add("peer_not_ready", "")
 	}
-	switch {
-	case in.State == "unavailable":
-		add("router_unavailable", ingressErr)
-	case ingressErr != "":
-		add("ingress_error", ingressErr)
+	if c.cfg.Failover() {
+		switch {
+		case in.State == "unavailable":
+			add("router_unavailable", ingressErr)
+		case ingressErr != "":
+			add("ingress_error", ingressErr)
+		}
+		if in.State == "observed" && in.Owner == "" {
+			add("ingress_unknown", in.Address)
+		}
+		if t.Owner == c.node && !t.Claiming && in.State == "observed" && in.Owner == c.cfg.PeerID {
+			add("ingress_elsewhere", "")
+		}
 	}
-	if in.State == "observed" && in.Owner == "" {
-		add("ingress_unknown", in.Address)
-	}
-	if primary && d.Paired && !d.Claiming && in.State == "observed" && in.Owner == c.cfg.PeerID {
-		add("ingress_elsewhere", "")
-	}
-	if d.Degraded {
-		add("local_only", "")
-	} else if primary && d.Paired && !online {
-		add("read_only", "")
-	}
+	out.Issues = append(out.Issues, NodeIssues(c.store, c.mgr)...)
 
-	out.Details = Details{Epoch: d.Epoch, Revision: d.Committed.Revision, Checksum: d.Committed.Checksum, LastSync: lastSync}
-	if d.Pending != nil {
-		out.Details.PendingUpdateID = d.Pending.ID
-	}
+	out.Details = Details{Revision: snap.Revision, Checksum: snap.Checksum, Digest: digest, Epoch: t.Epoch, LastSync: lastSync}
 	if peer != nil {
-		out.Details.PeerEpoch, out.Details.PeerRevision, out.Details.PeerChecksum = peer.Epoch, peer.Revision, peer.Checksum
+		out.Details.PeerChecksum, out.Details.PeerDigest, out.Details.PeerEpoch = peer.Checksum, peer.Digest, peer.Traffic.Epoch
 	}
 	return out
 }
 
-// materialize installs the committed snapshot as this node's rule set.
+// NodeIssues reports what needs attention on any node, clustered or not:
+// rules that cannot run on some node, and overrides of earlier releases
+// that no longer apply.
+func NodeIssues(store *config.Store, mgr *gateway.Manager) []Issue {
+	var out []Issue
+	for _, p := range mgr.Problems() {
+		out = append(out, Issue{"rule_problem", p})
+	}
+	if o := store.Local().Node.RuleOverrides; len(o) > 0 {
+		ids := make([]string, 0, len(o))
+		for id := range o {
+			ids = append(ids, string(id))
+		}
+		slices.Sort(ids)
+		out = append(out, Issue{"legacy_overrides", strings.Join(ids, ", ")})
+	}
+	return out
+}
+
+// materialize installs the ledger's shared state as this node's rule set.
 // Callers hold c.apply.
 func (c *Controller) materialize() error {
-	d := c.replica.state()
-	if c.store.Rules().Snapshot().Checksum != d.Committed.Checksum {
-		return c.mgr.RestoreRules(d.Committed)
+	view := c.ledger.View()
+	if c.store.Rules().Snapshot().Checksum != view.Checksum {
+		return c.mgr.RestoreRules(view)
 	}
 	return nil
 }
 
-// refresh installs the committed rules and binds their listeners behind the
-// closed gate. The node is ready when the router's destination reaches every
-// active rule and all of them bound; a rule that cannot bind is reported but
-// never stops the others.
+// refresh installs the shared state and binds its listeners. In failover
+// mode they stay behind the closed gate until the router points here. The
+// node is ready when every active rule that runs here is bound and, in
+// failover mode, listens where the router sends traffic; a rule that cannot
+// bind is reported but never stops the others.
 func (c *Controller) refresh() error {
 	c.apply.Lock()
 	defer c.apply.Unlock()
-	d := c.replica.state()
-	err := c.materialize()
-	if err == nil && !d.Paired {
-		err = errors.New("pair the nodes before enabling ingress")
+	errs := []error{c.materialize(), c.mgr.Prepare()}
+	if c.cfg.Failover() {
+		errs = append(errs, c.mgr.ValidateIngress(c.cfg.Address))
 	}
-	if err == nil {
-		err = c.mgr.ValidateIngress(c.cfg.Address, d.Committed.Rules)
-	}
-	if err == nil {
-		err = c.mgr.Prepare()
-	}
+	err := errors.Join(errs...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.prepared, c.readyErr = d.Committed.Checksum, ""
+	c.prepared, c.readyErr = c.store.Rules().Snapshot().Checksum, ""
 	if err != nil {
 		c.prepared, c.readyErr = "", err.Error()
 	}
 	return err
 }
-func (c *Controller) Bootstrap() error {
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), PeerTimeout)
-	defer cancel()
-	if err := c.replica.Bootstrap(ctx); err != nil {
-		return err
-	}
-	defer c.wake()
-	return c.refresh()
-}
 
-// Promote lets this node save edits alone while the peer is unreachable; a
-// backup also takes over ingress. The peer follows once it is back, unless
-// it saved edits alone too.
-func (c *Controller) Promote(confirmed bool) error {
-	if !confirmed {
-		return errors.New("confirm saving edits on this node alone")
-	}
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	c.mu.RLock()
-	online := c.link == "online"
-	c.mu.RUnlock()
-	if online {
-		return errors.New("the peer is online; switch over instead")
-	}
-	if err := c.replica.Promote(); err != nil {
+// merge adds the peer's entries and applies the result; delivered is set
+// when the peer answered an exchange this node started.
+func (c *Controller) merge(entries map[string]Entry, delivered time.Time) error {
+	changed, err := c.ledger.Merge(entries, delivered)
+	if err != nil {
 		return err
 	}
-	c.resetClaim()
-	defer c.wake()
-	return c.refresh()
-}
-
-// Rejoin discards this node's rules, archived first, and adopts the peer's.
-func (c *Controller) Rejoin(ctx context.Context, confirmed bool) error {
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, PeerTimeout)
-	defer cancel()
-	if err := c.replica.Rejoin(ctx, confirmed); err != nil {
-		return err
-	}
+	now := c.now()
 	c.mu.Lock()
-	c.split = false
+	c.lastSync = &now
 	c.mu.Unlock()
-	defer c.wake()
-	return c.refresh()
-}
-func errorReply(err error) Reply {
-	code, status := "unavailable", 503
-	var pending *PendingError
-	if errors.As(err, &pending) {
-		code = "sync_pending"
-	} else if errors.Is(err, config.ErrRevisionConflict) {
-		code = "conflict"
-		status = 409
+	if changed {
+		c.apply.Lock()
+		err = c.materialize()
+		c.apply.Unlock()
+		c.wake()
 	}
-	fields := map[string]string{"error": code, "message": err.Error()}
-	if pending != nil {
-		fields["updateId"] = pending.ID
-	}
-	body, _ := json.Marshal(fields)
-	return Reply{Status: status, Body: body}
+	return err
 }
 
-// Executor applies replicated management mutations on the writer.
-type Executor interface {
-	// Version returns the caller-visible version a request must match, or ""
-	// when the mutation carries no precondition.
-	Version(req Mutation, committed config.RuleSet) string
-	Execute(req Mutation) Reply
-}
-
-func (c *Controller) Mutate(ctx context.Context, req Mutation, exec Executor) Reply {
-	if len(req.ID) < 8 || len(req.ID) > 128 || strings.ContainsAny(req.ID, "\r\n") {
-		return errorReply(fmt.Errorf("Idempotency-Key is required for cluster writes: %w", config.ErrRevisionConflict))
-	}
-	d := c.replica.state()
-	if d.Writer != c.node {
-		if !d.Paired {
-			return errorReply(ErrFrozen)
-		}
-		out, err := c.peer.Call(ctx, "mutate", PeerRequest{Mutation: &req})
-		if err != nil {
-			return errorReply(err)
-		}
-		if out.Reply == nil {
-			return errorReply(errors.New("peer omitted mutation result"))
-		}
-		// The writer replies after the commit reached this node; apply it now
-		// so the caller reads its own write here.
-		_ = c.refresh()
-		return *out.Reply
-	}
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	c.apply.Lock()
-	err := c.materialize()
-	c.apply.Unlock()
+// exchangeEntries sends all entries to the peer, which merges them and
+// answers with all of its own.
+func (c *Controller) exchangeEntries(ctx context.Context) error {
+	c.exchange.Lock()
+	defer c.exchange.Unlock()
+	callCtx, cancel := context.WithTimeout(ctx, PeerTimeout)
+	defer cancel()
+	sent := c.ledger.now()
+	out, err := c.peer.Call(callCtx, "sync", PeerRequest{Entries: c.ledger.Entries()})
 	if err != nil {
-		return errorReply(err)
+		return err
 	}
-	raw, _ := json.Marshal(struct {
-		Method, Path, Expected, Actor string
-		Body                          json.RawMessage
-	}{req.Method, req.Path, req.Expected, req.Actor, req.Body})
-	hash := digest(raw)
-	cached, err := c.replica.BeginEdit(req.ID, hash, func(committed config.RuleSet) error {
-		if v := exec.Version(req, committed); v != "" && v != req.Expected {
-			if req.Expected == "" {
-				return fmt.Errorf("If-Match is required for rule writes: %w", config.ErrRevisionConflict)
-			}
-			return config.ErrRevisionConflict
-		}
-		return nil
-	})
-	if err != nil {
-		return errorReply(err)
+	if out.State != nil {
+		c.recordPeer(out.State)
 	}
-	if cached != nil {
-		return *cached
-	}
-	c.mu.RLock()
-	info := clone(c.peerInfo)
-	online := c.link == "online"
-	c.mu.RUnlock()
-	current := c.replica.state()
-	if !current.Degraded && (!online || info == nil || info.PairID != current.PairID || info.Epoch != current.Epoch || info.Writer != current.Writer) {
-		reply := errorReply(ErrFrozen)
-		_ = c.replica.EndEdit(req.ID, hash, reply)
-		return reply
-	}
-	reply := exec.Execute(req)
-	_ = c.refresh()
-	d = c.replica.state()
-	reply.Version = exec.Version(req, d.Committed)
-	reply.Durability = "replicated"
-	if d.Pending != nil {
-		reply.Durability = "pending"
-	}
-	if d.Degraded {
-		reply.Durability = "local_only"
-	}
-	if err = c.replica.EndEdit(req.ID, hash, reply); err != nil {
-		return errorReply(&PendingError{req.ID, err})
-	}
-	return reply
-}
-func (c *Controller) Transaction(id string) (any, bool) {
-	d := c.replica.state()
-	if d.Pending != nil && (d.Pending.ID == id || d.Pending.RequestID == id) {
-		return d.Pending, true
-	}
-	if v, ok := d.Requests[id]; ok {
-		return v, true
-	}
-	return nil, false
+	return c.merge(out.Entries, sent)
 }
 
-// SyncStep exchanges state with the peer, follows a newer primary, finishes
-// interrupted replication and keeps the local listeners ready for the
-// committed rules.
+// SyncStep exchanges state with the peer, merges the shared state when the
+// nodes differ, and keeps the local listeners ready.
 func (c *Controller) SyncStep(ctx context.Context) error {
-	peer, err := c.heartbeat(ctx)
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	errs := []error{err}
-	stepCtx, done := context.WithTimeout(ctx, PeerTimeout)
-	defer done()
-	d := c.replica.state()
-	split := false
-	if peer != nil {
-		split = diverged(d, *peer, c.node, c.cfg.PeerID)
-		if follows(d, *peer, c.cfg.PeerID) {
-			errs = append(errs, c.follow(stepCtx))
+	st, err := c.heartbeat(ctx)
+	// The first contact always exchanges, so a node knows it holds the
+	// peer's state before it may ever take over.
+	if err == nil && (st.Digest != c.ledger.Digest() || !c.ledger.Synced()) {
+		err = c.exchangeEntries(ctx)
+		if err != nil {
+			c.mu.Lock()
+			c.syncErr = err.Error()
+			c.mu.Unlock()
 		}
 	}
-	errs = append(errs, c.replica.Recover(stepCtx))
-	d = c.replica.state()
-	if peer != nil && peer.Degraded && d.Writer == c.cfg.PeerID && peer.PairID == d.PairID && peer.Epoch == d.Epoch && peer.Checksum == d.Committed.Checksum {
-		_, e := c.peer.Call(stepCtx, "resume", PeerRequest{PairID: d.PairID, Checksum: d.Committed.Checksum, Epoch: d.Epoch})
-		errs = append(errs, e)
+	if st != nil {
+		c.handBack(*st)
 	}
-	if peer != nil && c.handBack(d, *peer) {
-		errs = append(errs, c.replica.Transfer(stepCtx))
-	}
-	err = errors.Join(errs...)
-	c.mu.Lock()
-	c.split = split
-	if err != nil {
-		c.syncErr = err.Error()
-	}
-	c.mu.Unlock()
 	// Readiness errors are reported separately; they are not sync failures.
 	_ = c.refresh()
 	return err
 }
 
-// follow adopts the state of a peer that became primary while this node was
-// away, or that saved edits alone.
-func (c *Controller) follow(ctx context.Context) error {
-	out, err := c.peer.Call(ctx, "snapshot", PeerRequest{})
-	if err != nil {
-		return err
-	}
-	if out.State == nil || out.Snapshot == nil {
-		return &PeerFault{"peer omitted its snapshot"}
-	}
-	return c.replica.Follow(*out.State, *out.Snapshot)
-}
-
-// handBack reports whether the router was pointed at the peer from outside
-// while both nodes agree on the rules. The primary then hands its role to
-// the node that has the traffic instead of taking the traffic back.
-func (c *Controller) handBack(d replicaDisk, st PeerState) bool {
-	c.mu.RLock()
-	in := c.ingress
-	c.mu.RUnlock()
-	return d.Paired && d.Writer == c.node && !d.Claiming && !d.Degraded && d.Pending == nil && d.Transfer == nil &&
-		in.State == "observed" && in.Owner == c.cfg.PeerID &&
-		st.PairID == d.PairID && st.Epoch == d.Epoch && st.Checksum == d.Committed.Checksum && st.PreparedChecksum == st.Checksum
-}
-
-// heartbeat records the peer's reachability and health. Errors that prove
-// the peer is up but misconfigured never count towards takeover.
+// heartbeat tells the peer this node's state and records the peer's.
+// Errors that prove the peer is up but misconfigured never count towards
+// takeover.
 func (c *Controller) heartbeat(ctx context.Context) (*PeerState, error) {
 	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-	out, err := c.peer.Call(probe, "heartbeat", PeerRequest{})
+	st := c.peerState()
+	out, err := c.peer.Call(probe, "heartbeat", PeerRequest{State: &st})
 	cancel()
-	if err == nil && out.State == nil {
-		err = &PeerFault{"peer omitted heartbeat"}
+	if err == nil && (out.State == nil || out.State.NodeID != c.cfg.PeerID) {
+		err = &PeerFault{"peer omitted its state"}
 	}
-	d := c.replica.state()
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	if err != nil {
+		now := c.now()
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		c.peerFault = isFault(err)
 		c.unhealthySince = time.Time{}
 		if c.peerFault {
@@ -569,38 +490,129 @@ func (c *Controller) heartbeat(ctx context.Context) (*PeerState, error) {
 		c.syncErr = err.Error()
 		return nil, err
 	}
-	st := out.State
-	c.peerInfo = st
-	if c.usage != nil {
-		c.usage.SetPeer(st.Usage)
+	c.recordPeer(out.State)
+	return out.State, nil
+}
+
+// hear handles a heartbeat the peer sent.
+func (c *Controller) hear(st PeerState) {
+	if st.NodeID != c.cfg.PeerID {
+		return
 	}
+	c.recordPeer(&st)
+	if st.Digest != c.ledger.Digest() {
+		c.wake()
+	}
+}
+
+// recordPeer notes that the peer is up, its health, quota usage and traffic
+// owner.
+func (c *Controller) recordPeer(st *PeerState) {
+	now := c.now()
+	c.mu.Lock()
+	c.peerInfo = st
 	c.offlineSince = time.Time{}
 	c.peerFault = false
-	// The primary is unhealthy when it holds our committed rules but cannot
-	// forward them. Differing checksums mean replication is mid-flight.
-	if st.PairID == d.PairID && st.Writer == st.NodeID && st.Checksum == d.Committed.Checksum && st.PreparedChecksum != st.Checksum {
+	// The owner is unhealthy when it holds our shared state but cannot
+	// forward it. Differing digests mean a merge is under way.
+	if st.Traffic.Epoch > 0 && st.Traffic.Owner == st.NodeID && st.Digest == c.ledger.Digest() && !st.Ready {
 		if c.unhealthySince.IsZero() {
 			c.unhealthySince = now
 		}
 	} else {
 		c.unhealthySince = time.Time{}
 	}
+	if c.link != "online" {
+		c.syncErr = ""
+	}
 	c.link = "online"
-	c.syncErr = ""
-	c.lastSync = &now
-	return st, nil
+	c.mu.Unlock()
+	if c.usage != nil {
+		c.usage.SetPeer(st.Usage)
+	}
+	c.adopt(st.Traffic)
 }
+
+// adopt follows the peer's traffic owner when it is newer: a higher epoch,
+// or for equal epochs the lower node ID, so both nodes settle on the same.
+func (c *Controller) adopt(peer Traffic) {
+	if !c.cfg.Failover() || peer.Epoch == 0 {
+		return
+	}
+	adopted := false
+	_ = c.updateTraffic(func(t *Traffic) bool {
+		if peer.Epoch < t.Epoch || peer.Epoch == t.Epoch && (peer.Owner == t.Owner || peer.Owner > t.Owner) {
+			return false
+		}
+		// A node handed the role claims ingress, which also confirms a
+		// router that already points here.
+		*t = Traffic{Owner: peer.Owner, Epoch: peer.Epoch, Claiming: peer.Owner == c.node}
+		adopted = true
+		return true
+	})
+	if adopted {
+		c.resetClaim()
+		c.wake()
+	}
+}
+
 func isFault(err error) bool {
 	var fault *PeerFault
-	return errors.As(err, &fault) || errors.Is(err, config.ErrRevisionConflict) || errors.Is(err, config.ErrClusterUnavailable)
+	var refused *RefusedError
+	return errors.As(err, &fault) || errors.As(err, &refused)
+}
+
+// updateTraffic changes the traffic owner atomically; fn reports whether it
+// changed anything.
+func (c *Controller) updateTraffic(fn func(*Traffic) bool) error {
+	c.owner.Lock()
+	defer c.owner.Unlock()
+	t := c.ledger.Traffic()
+	if !fn(&t) {
+		return nil
+	}
+	return c.ledger.SetTraffic(t)
+}
+
+// handBack passes ownership to the peer when the router was pointed at it
+// from outside while both nodes hold the same state, instead of taking the
+// traffic back.
+func (c *Controller) handBack(st PeerState) {
+	if !c.cfg.Failover() {
+		return
+	}
+	c.mu.RLock()
+	in := c.ingress
+	c.mu.RUnlock()
+	if in.State != "observed" || in.Owner != c.cfg.PeerID || !st.Ready || st.Digest != c.ledger.Digest() {
+		return
+	}
+	changed := false
+	_ = c.updateTraffic(func(t *Traffic) bool {
+		if t.Epoch == 0 || t.Owner != c.node || t.Claiming {
+			return false
+		}
+		*t = Traffic{Owner: c.cfg.PeerID, Epoch: t.Epoch + 1}
+		changed = true
+		return true
+	})
+	if changed {
+		slog.Info("the router points at the peer; it is now the primary", "peer", c.cfg.PeerID)
+		c.wake()
+	}
 }
 
 // TrafficStep follows the router. Its DNAT destination is the only arbiter of
 // who forwards: the gate opens exactly while the router points here. When
 // the router cannot be read the last observed role stands, so a router API
-// outage never interrupts forwarding. The primary points the router at
-// itself when it has to; a backup takes over from a failed primary.
+// outage never interrupts forwarding. The owner points the router at itself
+// when it has to; a backup takes over from a failed owner. In active mode
+// both nodes forward all the time.
 func (c *Controller) TrafficStep(ctx context.Context) error {
+	if !c.cfg.Failover() {
+		c.mgr.SetServing(true)
+		return nil
+	}
 	c.traffic.Lock()
 	defer c.traffic.Unlock()
 	readCtx, cancel := context.WithTimeout(ctx, RouterTimeout)
@@ -613,14 +625,29 @@ func (c *Controller) TrafficStep(ctx context.Context) error {
 		c.mu.Unlock()
 		return err
 	}
-	d := c.replica.state()
 	mine := in.Address == c.cfg.Address
-	c.mgr.SetServing(mine && d.Paired)
+	c.mgr.SetServing(mine)
 	c.observe(in.Address)
+	t := c.ledger.Traffic()
 	switch {
-	case d.Paired && d.Writer == c.node && d.Claiming:
+	case t.Epoch == 0:
+		err = c.settle(ctx, in, mine)
+	case t.Owner == c.node && t.Claiming:
 		err = c.claim(ctx, in, mine)
-	case d.Paired && d.Writer != c.node && c.ready(d) && c.takeoverDue(ctx, d):
+	case t.Owner == c.node && c.ownerOf(in.Address) == "":
+		// The router points at neither node, e.g. after a reset: take it back
+		// rather than leave the cluster without traffic.
+		if err = c.updateTraffic(func(t *Traffic) bool {
+			if t.Owner != c.node || t.Claiming {
+				return false
+			}
+			t.Claiming = true
+			return true
+		}); err == nil {
+			c.resetClaim()
+			err = c.claim(ctx, in, mine)
+		}
+	case t.Owner != c.node && c.ready() && c.takeoverDue(ctx):
 		err = c.takeover(ctx, in, mine)
 	}
 	c.mu.Lock()
@@ -632,25 +659,61 @@ func (c *Controller) TrafficStep(ctx context.Context) error {
 	return err
 }
 
-func (c *Controller) observe(address string) {
-	owner := ""
+func (c *Controller) ownerOf(address string) string {
 	switch address {
 	case c.cfg.Address:
-		owner = c.node
+		return c.node
 	case c.cfg.PeerAddress:
-		owner = c.cfg.PeerID
+		return c.cfg.PeerID
 	}
+	return ""
+}
+
+func (c *Controller) observe(address string) {
 	c.mu.Lock()
-	c.ingress = IngressStatus{State: "observed", Owner: owner, Address: address}
+	c.ingress = IngressStatus{State: "observed", Owner: c.ownerOf(address), Address: address}
 	c.mu.Unlock()
 }
 
-// takeoverDue decides whether this backup should replace the primary. Only
-// a backup takes over, and a primary that lost ingress while cut off stays
-// primary in its own view until it hears from the peer and follows it, so
-// two nodes that cannot see each other never pass ingress back and forth.
-func (c *Controller) takeoverDue(ctx context.Context, d replicaDisk) bool {
-	if !d.Paired || d.Writer == c.node {
+// settle picks the first owner: the node the router already points at, else
+// the configured primary, or this node if the primary is away.
+func (c *Controller) settle(ctx context.Context, in Ingress, mine bool) error {
+	if owner := c.ownerOf(in.Address); owner != "" {
+		return c.updateTraffic(func(t *Traffic) bool {
+			if t.Epoch != 0 {
+				return false
+			}
+			*t = Traffic{Owner: owner, Epoch: 1}
+			return true
+		})
+	}
+	if c.cfg.Primary == c.node {
+		if err := c.updateTraffic(func(t *Traffic) bool {
+			if t.Epoch != 0 {
+				return false
+			}
+			*t = Traffic{Owner: c.node, Epoch: 1, Claiming: true}
+			return true
+		}); err != nil {
+			return err
+		}
+		c.resetClaim()
+		return c.claim(ctx, in, mine)
+	}
+	if c.ready() && c.takeoverDue(ctx) {
+		return c.takeover(ctx, in, mine)
+	}
+	return nil
+}
+
+// takeoverDue decides whether this backup should replace the owner, or the
+// primary before any owner was chosen. Only a backup takes over, and an owner
+// that lost ingress while cut off stays owner in its own view until it
+// hears from the peer and follows it, so two nodes that cannot see each other
+// never pass ingress back and forth. A node that never held the peer's state
+// does not take over at all.
+func (c *Controller) takeoverDue(ctx context.Context) bool {
+	if !c.ledger.Synced() {
 		return false
 	}
 	c.mu.RLock()
@@ -665,7 +728,8 @@ func (c *Controller) takeoverDue(ctx context.Context, d replicaDisk) bool {
 		// Repeat a direct probe right before acting on an aged observation.
 		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_, err := c.peer.Call(probe, "heartbeat", PeerRequest{})
+		st := c.peerState()
+		_, err := c.peer.Call(probe, "heartbeat", PeerRequest{State: &st})
 		return err != nil && !isFault(err)
 	case !unhealthy.IsZero() && now.Sub(unhealthy) >= wait:
 		return true
@@ -673,12 +737,19 @@ func (c *Controller) takeoverDue(ctx context.Context, d replicaDisk) bool {
 	return false
 }
 
-// takeover makes this backup the primary at a new epoch, which fences the
-// old primary's late writes, then points the router here.
+// takeover makes this backup the owner at a new epoch, which the old owner
+// follows once it hears of it, then points the router here.
 func (c *Controller) takeover(ctx context.Context, in Ingress, mine bool) error {
-	if err := c.replica.Promote(); err != nil {
+	if err := c.updateTraffic(func(t *Traffic) bool {
+		if t.Epoch > 0 && t.Owner == c.node {
+			return false
+		}
+		*t = Traffic{Owner: c.node, Epoch: t.Epoch + 1, Claiming: true}
+		return true
+	}); err != nil {
 		return err
 	}
+	slog.Warn("taking over ingress from the peer", "peer", c.cfg.PeerID)
 	c.resetClaim()
 	return c.claim(ctx, in, mine)
 }
@@ -689,7 +760,18 @@ func (c *Controller) resetClaim() {
 	c.mu.Unlock()
 }
 
-// claim points the router at this primary. A switch whose outcome is
+// claimed ends the claim of the current owner role.
+func (c *Controller) claimed() error {
+	return c.updateTraffic(func(t *Traffic) bool {
+		if t.Owner != c.node || !t.Claiming {
+			return false
+		}
+		t.Claiming = false
+		return true
+	})
+}
+
+// claim points the router at this owner. A switch whose outcome is
 // uncertain is not repeated until OpenWrt's rollback window has passed; the
 // router then shows whether it stuck. Router already pointing here at the
 // first look may stem from such a switch before a restart, so that is held
@@ -707,7 +789,7 @@ func (c *Controller) claim(ctx context.Context, in Ingress, mine bool) error {
 	}
 	if mine {
 		c.resetClaim()
-		return c.replica.SetClaiming(false)
+		return c.claimed()
 	}
 	if tries >= maxClaimTries {
 		return errors.New("the router keeps returning to the peer; check the node link and the router, then switch over again")
@@ -716,6 +798,10 @@ func (c *Controller) claim(ctx context.Context, in Ingress, mine bool) error {
 	// listeners that are not ready.
 	if err := c.refresh(); err != nil {
 		return fmt.Errorf("this node is not ready to forward: %w", err)
+	}
+	// The peer may have taken over meanwhile; its heartbeat says so.
+	if t := c.ledger.Traffic(); t.Owner != c.node || !t.Claiming {
+		return nil
 	}
 	switchCtx, cancel := context.WithTimeout(ctx, RouterTimeout)
 	err := c.upstream.Switch(switchCtx, in, c.cfg.Address)
@@ -732,96 +818,69 @@ func (c *Controller) claim(ctx context.Context, in Ingress, mine bool) error {
 	c.mgr.SetServing(true)
 	c.observe(c.cfg.Address)
 	c.resetClaim()
-	return c.replica.SetClaiming(false)
+	return c.claimed()
 }
 
-// inSync fetches the peer's state and requires both nodes to hold the same
-// committed rules with nothing in flight, the precondition of a switchover.
-func (c *Controller) inSync(ctx context.Context) (*PeerState, error) {
-	st, err := c.heartbeat(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("the peer must be online to switch over: %w", err)
+// becomeOwner makes this node the owner that claims the router, on its own
+// operator's or the peer's request.
+func (c *Controller) becomeOwner() error {
+	if !c.cfg.Failover() {
+		return &RefusedError{"active mode has no traffic owner"}
 	}
-	d := c.replica.state()
-	if !d.Paired || st.PairID != d.PairID || st.Epoch != d.Epoch || st.Checksum != d.Committed.Checksum || d.Degraded || st.Degraded || d.Pending != nil || st.PendingID != "" || d.Transfer != nil || st.Transferring {
-		return nil, fmt.Errorf("wait until both nodes are in sync, then switch over: %w", config.ErrClusterUnavailable)
+	if err := c.refresh(); err != nil {
+		return &RefusedError{"node " + c.node + " is not ready to forward: " + err.Error()}
 	}
-	return st, nil
-}
-
-// Switchover makes target, this node or its peer, the primary. The role is
-// handed over first and the new primary then points the router at itself,
-// so a failure halfway leaves a primary that keeps trying, never two.
-func (c *Controller) Switchover(ctx context.Context, target string) error {
-	switch target {
-	case c.node:
-		if err := c.refresh(); err != nil {
-			return fmt.Errorf("this node is not ready to forward: %w", err)
+	if err := c.updateTraffic(func(t *Traffic) bool {
+		if t.Epoch > 0 && t.Owner == c.node {
+			t.Claiming = true
+		} else {
+			*t = Traffic{Owner: c.node, Epoch: t.Epoch + 1, Claiming: true}
 		}
-		if d := c.replica.state(); d.Writer != c.node {
-			if _, err := c.inSync(ctx); err != nil {
-				return err
-			}
-			callCtx, cancel := context.WithTimeout(ctx, PeerTimeout)
-			_, err := c.peer.Call(callCtx, "yield", PeerRequest{PairID: d.PairID, Epoch: d.Epoch, Checksum: d.Committed.Checksum})
-			cancel()
-			if err != nil {
-				return err
-			}
-		} else if err := c.replica.SetClaiming(true); err != nil {
-			return err
-		}
-		c.resetClaim()
-		return c.TrafficStep(ctx)
-	case c.cfg.PeerID:
-		c.writes.Lock()
-		defer c.writes.Unlock()
-		d := c.replica.state()
-		callCtx, cancel := context.WithTimeout(ctx, PeerTimeout)
-		defer cancel()
-		if d.Writer != c.node {
-			_, err := c.peer.Call(callCtx, "claim", PeerRequest{PairID: d.PairID, Epoch: d.Epoch})
-			return err
-		}
-		st, err := c.inSync(callCtx)
-		if err != nil {
-			return err
-		}
-		if st.PreparedChecksum != st.Checksum {
-			return fmt.Errorf("the peer is not ready to forward these rules: %w", config.ErrClusterUnavailable)
-		}
-		// The peer is woken by the handoff and claims the router itself.
-		return c.replica.Transfer(callCtx)
-	}
-	return fmt.Errorf("unknown node %q", target)
-}
-
-// yield hands the primary role to the peer on its request.
-func (c *Controller) yield(ctx context.Context, req PeerRequest) error {
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	d := c.replica.state()
-	if d.Writer != c.node {
-		return nil
-	}
-	if req.PairID != d.PairID || req.Epoch != d.Epoch || req.Checksum != d.Committed.Checksum {
-		return fmt.Errorf("the nodes are not in sync yet: %w", config.ErrRevisionConflict)
-	}
-	return c.replica.Transfer(ctx)
-}
-
-// claimRequest makes this primary point the router at itself on the
-// peer's request.
-func (c *Controller) claimRequest(req PeerRequest) error {
-	d := c.replica.state()
-	if req.PairID != d.PairID || d.Writer != c.node {
-		return config.ErrRevisionConflict
-	}
-	if err := c.replica.SetClaiming(true); err != nil {
+		return true
+	}); err != nil {
 		return err
 	}
 	c.resetClaim()
+	c.wake()
 	return nil
+}
+
+// Switchover makes target, this node or its peer, the primary, which then
+// points the router at itself. With the peer offline, switching to this node
+// is a manual takeover; the router decides who forwards either way.
+func (c *Controller) Switchover(ctx context.Context, target string) error {
+	if !c.cfg.Failover() {
+		return &RefusedError{"switching over applies to failover mode only"}
+	}
+	st, perr := c.heartbeat(ctx)
+	if perr == nil && st.Digest != c.ledger.Digest() {
+		if err := c.exchangeEntries(ctx); err != nil {
+			return fmt.Errorf("the nodes could not exchange their shared state: %w", err)
+		}
+	}
+	switch target {
+	case c.node:
+		if err := c.becomeOwner(); err != nil {
+			return err
+		}
+		if perr == nil {
+			// Tell the peer right away rather than at its next heartbeat.
+			_, _ = c.heartbeat(ctx)
+		}
+		return c.TrafficStep(ctx)
+	case c.cfg.PeerID:
+		if perr != nil {
+			return fmt.Errorf("the peer must be online to switch over to it: %w", perr)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, PeerTimeout)
+		defer cancel()
+		if _, err := c.peer.Call(callCtx, "claim", PeerRequest{}); err != nil {
+			return err
+		}
+		_, _ = c.heartbeat(ctx)
+		return nil
+	}
+	return fmt.Errorf("unknown node %q", target)
 }
 
 func (c *Controller) Close() {
@@ -835,6 +894,9 @@ func (c *Controller) Close() {
 
 func (c *Controller) Run(ctx context.Context) {
 	defer c.Close()
+	// Bind the listeners before the first heartbeat, which may wait for an
+	// absent peer.
+	_ = c.refresh()
 	interval := time.Duration(c.cfg.PollInterval) * time.Second
 	var wg sync.WaitGroup
 	loop := func(fn func(context.Context) error, kick <-chan struct{}) {
@@ -861,4 +923,5 @@ func (c *Controller) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (c *Controller) Snapshot() config.RuleSet { return c.replica.state().Committed }
+// Snapshot returns the shared state, for export.
+func (c *Controller) Snapshot() config.RuleSet { return c.store.Rules().Snapshot() }

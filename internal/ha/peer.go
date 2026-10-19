@@ -19,64 +19,47 @@ import (
 	"github.com/lieyanc/FireGateway/internal/config"
 )
 
-// Protocol 4 makes the primary the only writer and router owner: the peer
-// reports whether it serves, and a backup can ask to become primary
-// ("yield") or ask the primary to take the router back ("claim").
-const Protocol = 4
+// Protocol 5 replaces the single configuration writer with ledgers that
+// both nodes write and merge; the traffic owner is exchanged in heartbeats.
+const Protocol = 5
 
 const PeerTimeout = 8 * time.Second
 const RouterTimeout = 8 * time.Second
-const peerBodyLimit = 2 << 20
+const peerBodyLimit = 8 << 20
 
+// PeerState is what a node tells its peer in every heartbeat.
 type PeerState struct {
-	NodeID           string `json:"nodeId"`
-	PairID           string `json:"pairId"`
-	Paired           bool   `json:"paired"`
-	Writer           string `json:"writer"`
-	Epoch            int64  `json:"epoch"`
-	Revision         int64  `json:"revision"`
-	Checksum         string `json:"checksum"`
-	PreparedChecksum string `json:"preparedChecksum"`
-	Serving          bool   `json:"serving"`
-	Degraded         bool   `json:"degraded"`
-	PendingID        string `json:"pendingId,omitempty"`
-	Transferring     bool   `json:"transferring"`
+	NodeID string `json:"nodeId"`
+	// Digest identifies the node's ledger entries; equal digests mean the
+	// nodes hold the same shared state.
+	Digest   string `json:"digest"`
+	Checksum string `json:"checksum"`
+	Revision int64  `json:"revision"`
+	// Ready reports whether every active rule of this node is bound.
+	Ready   bool    `json:"ready"`
+	Serving bool    `json:"serving"`
+	Traffic Traffic `json:"traffic"`
 	// Usage is the node's own traffic count per tenant for quota checks.
 	Usage map[string]config.TenantUsage `json:"usage,omitempty"`
 }
-type Mutation struct {
-	ID       string          `json:"id"`
-	Expected string          `json:"expected"`
-	Method   string          `json:"method"`
-	Path     string          `json:"path"`
-	Body     json.RawMessage `json:"body,omitempty"`
-	// Actor identifies the authenticated caller on the originating node: a
-	// user id, or one of the reserved "@" actors of the api package.
-	Actor string `json:"actor,omitempty"`
-}
 type PeerRequest struct {
-	Protocol    int          `json:"protocol"`
-	ClusterID   string       `json:"clusterId"`
-	NodeID      string       `json:"nodeId"`
-	Receiver    string       `json:"receiver"`
-	Topology    string       `json:"topology"`
-	Method      string       `json:"method"`
-	PairID      string       `json:"pairId,omitempty"`
-	ID          string       `json:"id,omitempty"`
-	Checksum    string       `json:"checksum,omitempty"`
-	Epoch       int64        `json:"epoch,omitempty"`
-	Transaction *Transaction `json:"transaction,omitempty"`
-	Handoff     *Handoff     `json:"handoff,omitempty"`
-	Mutation    *Mutation    `json:"mutation,omitempty"`
+	Protocol  int    `json:"protocol"`
+	ClusterID string `json:"clusterId"`
+	NodeID    string `json:"nodeId"`
+	Receiver  string `json:"receiver"`
+	Topology  string `json:"topology"`
+	Method    string `json:"method"`
+	// State is the sender's own state.
+	State   *PeerState       `json:"state,omitempty"`
+	Entries map[string]Entry `json:"entries,omitempty"`
 }
 type PeerResponse struct {
-	Protocol int             `json:"protocol"`
-	NodeID   string          `json:"nodeId"`
-	Error    string          `json:"error,omitempty"`
-	Code     string          `json:"code,omitempty"`
-	State    *PeerState      `json:"state,omitempty"`
-	Snapshot *config.RuleSet `json:"snapshot,omitempty"`
-	Reply    *Reply          `json:"reply,omitempty"`
+	Protocol int              `json:"protocol"`
+	NodeID   string           `json:"nodeId"`
+	Error    string           `json:"error,omitempty"`
+	Code     string           `json:"code,omitempty"`
+	State    *PeerState       `json:"state,omitempty"`
+	Entries  map[string]Entry `json:"entries,omitempty"`
 }
 type PeerAPI interface {
 	Call(context.Context, string, PeerRequest) (PeerResponse, error)
@@ -134,14 +117,19 @@ func NewPeerClient(cfg config.ClusterConfig, node string) (*PeerClient, error) {
 
 func (p *PeerClient) Close() { p.http.CloseIdleConnections() }
 
+// topology digests the settings both nodes must agree on.
 func topology(cfg config.ClusterConfig, node string) string {
-	b, _ := json.Marshal(struct {
-		InitialWriter, Router string
+	v := struct {
+		Mode, Primary, Router string
 		Nodes                 map[string]string
 		Redirects             []string
 		PeerPort              int
-	}{cfg.InitialWriter, cfg.RouterURL, map[string]string{node: cfg.Address, cfg.PeerID: cfg.PeerAddress}, cfg.Redirects, cfg.PeerPort})
-	return digest(b)
+	}{Mode: cfg.Mode, Nodes: map[string]string{node: cfg.Address, cfg.PeerID: cfg.PeerAddress}, PeerPort: cfg.PeerPort}
+	if cfg.Failover() {
+		v.Primary, v.Router, v.Redirects = cfg.Primary, cfg.RouterURL, cfg.Redirects
+	}
+	b, _ := json.Marshal(v)
+	return digestOf(b)
 }
 func (p *PeerClient) Call(ctx context.Context, method string, req PeerRequest) (PeerResponse, error) {
 	req.Protocol = Protocol
@@ -185,21 +173,19 @@ func (p *PeerClient) Call(ctx context.Context, method string, req PeerRequest) (
 		return out, &PeerFault{fmt.Sprintf("peer identity or protocol mismatch (peer protocol %d, want %d); run the same release on both nodes", out.Protocol, Protocol)}
 	}
 	if out.Error != "" {
-		switch out.Code {
-		case "conflict":
-			return out, config.ErrRevisionConflict
-		case "unavailable":
-			return out, ErrFrozen
-		default:
-			return out, &PeerFault{out.Error}
+		if out.Code == "refused" {
+			return out, &RefusedError{out.Error}
 		}
+		return out, &PeerFault{out.Error}
 	}
 	return out, nil
 }
 
-// SetMutator installs the writer-side executor for edits forwarded by the
-// peer. Until it is set, forwarded edits are refused as read-only.
-func (c *Controller) SetMutator(fn func(context.Context, Mutation) Reply) { c.mutator.Store(&fn) }
+// RefusedError is a request the peer understood and declined, e.g. a
+// switchover to a peer that is not ready.
+type RefusedError struct{ Message string }
+
+func (e *RefusedError) Error() string { return e.Message }
 
 // Listen serves the node link on this node's LAN address. Call it before Run.
 func (c *Controller) Listen() error {
@@ -247,56 +233,32 @@ func (c *Controller) peerHandler() http.Handler {
 		var err error
 		switch req.Method {
 		case "heartbeat":
+			// A connection test from the management API sends no state.
+			if req.State != nil {
+				c.hear(*req.State)
+			}
 			st := c.peerState()
 			out.State = &st
-		case "snapshot":
-			st := c.peerState()
-			snap := c.replica.state().Committed
-			out.State = &st
-			out.Snapshot = &snap
-		case "prepare":
-			if req.Transaction == nil {
-				err = errors.New("transaction required")
-			} else {
-				err = c.replica.Prepare(*req.Transaction)
+		case "sync":
+			// The answer may be lost, so this node cannot know that the
+			// peer received its entries.
+			if err = c.merge(req.Entries, time.Time{}); err == nil {
+				st := c.peerState()
+				out.State = &st
+				out.Entries = c.ledger.Entries()
 			}
-		case "commit":
-			err = c.replica.CommitPeer(req.PairID, req.ID)
-		case "handoff-prepare", "handoff-commit":
-			if req.Handoff == nil {
-				err = errors.New("handoff required")
-			} else {
-				err = c.replica.ReceiveHandoff(req.PairID, *req.Handoff, req.Method == "handoff-commit")
-			}
-		case "resume":
-			err = c.replica.Resume(req.PairID, req.Checksum, req.Epoch)
-		case "yield":
-			err = c.yield(r.Context(), req)
 		case "claim":
-			err = c.claimRequest(req)
-		case "mutate":
-			mutate := c.mutator.Load()
-			if req.Mutation == nil || mutate == nil || c.replica.state().Writer != c.node {
-				err = ErrFrozen
-			} else {
-				reply := (*mutate)(r.Context(), *req.Mutation)
-				out.Reply = &reply
-			}
+			err = c.becomeOwner()
 		default:
 			err = errors.New("unknown node method")
 		}
 		if err != nil {
 			out.Error = err.Error()
 			out.Code = "invalid"
-			if errors.Is(err, config.ErrRevisionConflict) {
-				out.Code = "conflict"
+			var refused *RefusedError
+			if errors.As(err, &refused) {
+				out.Code = "refused"
 			}
-			if errors.Is(err, config.ErrClusterUnavailable) {
-				out.Code = "unavailable"
-			}
-		} else if req.Method != "heartbeat" && req.Method != "snapshot" && req.Method != "prepare" {
-			// Apply a decided change now instead of at the next poll.
-			c.wake()
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	})

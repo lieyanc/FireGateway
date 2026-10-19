@@ -15,7 +15,7 @@ import (
 
 func connectionRequest() config.ClusterConnection {
 	return config.ClusterConnection{NodeID: "a", Cluster: &config.ClusterConfig{
-		ID: "dmz", PeerID: "b", InitialWriter: "a", PeerPort: 9091,
+		ID: "dmz", PeerID: "b", Mode: config.ModeFailover, Primary: "a", PeerPort: 9091,
 		PeerToken: strings.Repeat("test-only-secret", 3), Address: "192.0.2.10", PeerAddress: "192.0.2.11",
 		RouterURL: "https://router.example/ubus", Username: "test", Password: "test-only-password",
 		Redirects: []string{"dmz"}, PollInterval: 2, FailoverAfter: 10,
@@ -63,8 +63,8 @@ func TestWebConnectionSettingsAuthSecretsAndPersistence(t *testing.T) {
 	if code, out := h.do(t, "GET", "/api/cluster", ""); code != 200 || out["role"] != "standalone" {
 		t.Fatal("saved connection changed live role")
 	}
-	if code, out := h.do(t, "PUT", "/api/node", `{"id":"","ruleOverrides":{}}`); code != 200 {
-		t.Fatalf("override while pending: %d %v", code, out)
+	if code, out := h.do(t, "PUT", "/api/aliases/svc", `{"address":"127.0.0.1"}`); code != 200 {
+		t.Fatalf("shared write while pending: %d %v", code, out)
 	}
 	_, overview := h.do(t, "GET", "/api/overview", "")
 	path := overview["configPath"].(string)

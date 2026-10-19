@@ -156,8 +156,10 @@ func ValidateTenant(t *Tenant) error {
 }
 
 // Validate checks referential integrity of the access state and the rules
-// that refer to it. Port placement is enforced on tenant writes, not here, so
-// an administrator may narrow ranges without invalidating stored rules.
+// that refer to it. Port placement and overlapping tenant ranges are checked
+// on tenant writes, not here: an administrator may narrow ranges without
+// invalidating stored rules, and tenants edited on two nodes while they were
+// apart must still merge.
 func (a *Access) Validate(rules []Rule) error {
 	if len(a.SessionSecret) < 16 {
 		return fmt.Errorf("access: session secret is missing")
@@ -172,15 +174,6 @@ func (a *Access) Validate(rules []Rule) error {
 			return fmt.Errorf("duplicate tenant id %s", t.ID)
 		}
 		tenants[t.ID] = true
-		for j := range i {
-			for _, p := range t.PortRanges {
-				for _, q := range a.Tenants[j].PortRanges {
-					if p[0] <= q[1] && q[0] <= p[1] {
-						return &FieldError{"portRanges", fmt.Sprintf("ports %d-%d overlap tenant %q", p[0], p[1], a.Tenants[j].Name)}
-					}
-				}
-			}
-		}
 	}
 	users, names := map[string]bool{}, map[string]bool{}
 	for _, u := range a.Users {
@@ -217,6 +210,23 @@ func (a *Access) Validate(rules []Rule) error {
 	for _, r := range rules {
 		if r.Owner != "" && !tenants[r.Owner] {
 			return fmt.Errorf("rule %s belongs to unknown tenant %q", r.ID, r.Owner)
+		}
+	}
+	return nil
+}
+
+// CheckRanges reports a tenant whose port ranges overlap those of t.
+func (a *Access) CheckRanges(t *Tenant) error {
+	for _, o := range a.Tenants {
+		if o.ID == t.ID {
+			continue
+		}
+		for _, p := range t.PortRanges {
+			for _, q := range o.PortRanges {
+				if p[0] <= q[1] && q[0] <= p[1] {
+					return &FieldError{"portRanges", fmt.Sprintf("ports %d-%d overlap tenant %q", p[0], p[1], o.Name)}
+				}
+			}
 		}
 	}
 	return nil

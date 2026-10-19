@@ -65,7 +65,7 @@ func (s Scope) admit(c *config.Config, r, old *config.Rule) error {
 
 // validate checks listener conflicts without naming rules the scope cannot see.
 func (s Scope) validate(m *Manager, c *config.Config) error {
-	err := m.validate(c.Forward)
+	err := m.firstProblem(c)
 	var ce *ConflictError
 	if s.Tenant == "" || !errors.As(err, &ce) {
 		return err

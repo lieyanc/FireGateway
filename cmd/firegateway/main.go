@@ -79,17 +79,22 @@ func main() {
 	var cluster *ha.Controller
 	clusterDone := make(chan struct{})
 	if cfg.Cluster != nil {
-		client, err := ha.NewClient(*cfg.Cluster)
-		if err != nil {
-			slog.Error("cluster configuration error", "err", err)
-			os.Exit(1)
+		// Active mode leaves the router alone.
+		var upstream ha.Upstream
+		if cfg.Cluster.Failover() {
+			client, err := ha.NewClient(*cfg.Cluster)
+			if err != nil {
+				slog.Error("cluster configuration error", "err", err)
+				os.Exit(1)
+			}
+			upstream = client
 		}
 		peer, peerErr := ha.NewPeerClient(*cfg.Cluster, cfg.Node.ID)
 		if peerErr != nil {
 			slog.Error("peer configuration error", "err", peerErr)
 			os.Exit(1)
 		}
-		cluster, err = ha.NewController(store, mgr, client, peer)
+		cluster, err = ha.NewController(store, mgr, upstream, peer)
 		if err != nil {
 			slog.Error("cluster recovery failed", "err", err)
 			os.Exit(1)
@@ -108,17 +113,15 @@ func main() {
 	go sampler.Run(ctx)
 	go usage.Run(ctx, mgr.SetSuspended)
 	authSvc := auth.New(store)
-	if cluster == nil {
-		// Standalone nodes own their accounts and migrate them right away;
-		// clusters migrate through the writer once the API is up.
-		if migrated, err := authSvc.Migrate(); err != nil {
-			slog.Error("failed to migrate the admin account", "err", err)
-		} else if migrated {
-			slog.Info("admin account migrated to multi-user accounts")
-		}
-		if err := authSvc.DropLegacy(); err != nil {
-			slog.Error("failed to remove the migrated admin account from the node config", "err", err)
-		}
+	// Every node migrates its own administrator of older releases into the
+	// shared accounts; a cluster merges them with the peer's.
+	if migrated, err := authSvc.Migrate(); err != nil {
+		slog.Error("failed to migrate the admin account", "err", err)
+	} else if migrated {
+		slog.Info("admin account migrated to multi-user accounts")
+	}
+	if err := authSvc.DropLegacy(); err != nil {
+		slog.Error("failed to remove the migrated admin account from the node config", "err", err)
 	}
 
 	var srv *api.Server
@@ -180,9 +183,6 @@ func main() {
 		if err != nil {
 			slog.Error("failed to start web UI / API server", "err", err)
 		} else {
-			if cluster != nil {
-				go srv.MigrateAccounts(ctx)
-			}
 			if tok := authSvc.SetupToken(); tok != "" {
 				url := "http://" + net.JoinHostPort(cfg.API.Host, strconv.Itoa(cfg.API.Port))
 				if store.Local().Auth.Recovery {

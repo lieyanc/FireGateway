@@ -1,42 +1,65 @@
 # FireGateway HTTP API
 
-## Peer replication and router failover
+## Cluster, node and aliases
 
-These management endpoints require an administrator. Node replication does not use the management API at all: it runs over a private mutual-TLS link on `cluster.peerPort`. The shared state carries user accounts, tenants and API token hashes, so both nodes authenticate the same users. Replication never copies the peer token or the router credentials.
+These management endpoints require an administrator. Node-to-node traffic does not use the management API at all: it runs over a private mutual-TLS link on `cluster.peerPort`. The shared state covers rules, aliases, user accounts, tenants and API token hashes, so both nodes serve the same configuration and authenticate the same users. It never contains the peer token or the router credentials.
 
-- `GET /api/cluster`: `{enabled, nodeId, peerId, clusterId, initialWriter, paired, role, serving, ready, sync, writable, peer, ingress, issues, details}`.
-  - `role` is `primary`, `backup` or `standalone`. The primary is the only node that saves shared state, and it keeps the router pointing at itself.
-  - `serving` is true while the router's DNAT points at this node, which opens the forwarding gate. `ready` means every active rule is bound here.
-  - `sync` is `unpaired`, `synced`, `syncing`, `waiting`, `local_only` (the primary saves alone) or `conflict` (both nodes saved alone). `writable` reports whether shared state can be edited through this node.
-  - `peer` is `{state, role?, ready, serving}`. `state` is `online`, `offline`, `error` (reachable but misconfigured, which never triggers takeover) or `unknown`.
-  - `ingress` is `{state, owner?, address?}`. `state` is `observed`, `switching` (the primary is pointing the router at itself), `unavailable` (the router API failed) or `unknown`.
-  - `issues` is a list of `{code, message?}` with stable codes: `unpaired`, `peer_offline`, `peer_error`, `sync_error`, `conflict`, `not_ready`, `peer_not_ready`, `router_unavailable`, `ingress_error`, `ingress_unknown`, `ingress_elsewhere`, `local_only`, `read_only`.
-  - `details` holds `{epoch, peerEpoch, revision, peerRevision, checksum, peerChecksum?, pendingUpdateId?, lastSync?}`. Compare checksums, not revision numbers alone, across epochs.
+Both nodes accept every write. A write applies on the node that received it at once and reaches the peer with the next merge, usually within a second; while the peer is offline it merges when the peer is back. Edits of different items on the two nodes all survive; for the same item, the later edit wins. See [the deployment guide](ha-openwrt.md) for details.
+
+- `GET /api/cluster`: `{enabled, nodeId, peerId?, clusterId?, mode, primary?, role, serving, ready, sync, peer, ingress, issues, details}`. Standalone nodes return the same shape with `enabled: false`.
+  - `mode` is `failover`, `active` or `standalone`. `primary` is the configured node that takes ingress first in failover mode.
+  - `role` is `primary` (owns the router's ingress) or `backup` in failover mode, `active` in active mode, `standalone` otherwise.
+  - `serving` is true while this node forwards new connections: in failover mode while the router's DNAT points here, in active and standalone mode always. `ready` means every active rule that runs on this node is bound.
+  - `sync` is `synced` (both nodes hold the same shared state), `syncing` (a merge is under way), `offline` (the peer is unreachable; local writes merge later), `error` (reachable but misconfigured) or `standalone`.
+  - `peer` is `{state, role?, ready, serving}`. `state` is `online`, `offline`, `error` (which never triggers takeover) or `unknown`.
+  - `ingress` is `{state, owner?, address?}`. `state` is `observed`, `switching` (this node is pointing the router at itself), `unavailable` (the router API failed), `unknown`, or `none` in active and standalone mode.
+  - `issues` is a list of `{code, message?}` with stable codes: `peer_offline`, `peer_error`, `sync_error`, `not_ready`, `peer_not_ready`, `router_unavailable`, `ingress_error`, `ingress_unknown`, `ingress_elsewhere`, `rule_problem` (a rule that cannot run on some node, such as two rules merged from both nodes that share a port), `legacy_overrides` (per-rule overrides of earlier releases that no longer apply; the message lists the rule IDs).
+  - `details` holds `{revision, checksum, peerChecksum?, digest?, peerDigest?, epoch, peerEpoch, lastSync?}`. `checksum` covers the content of the shared state, so equal checksums mean equal configuration; `revision` only counts changes on this node. `epoch` counts changes of the traffic owner.
 - `GET /api/cluster/config`: saved node-local connection settings `{nodeId, cluster, peerTokenConfigured, routerPasswordConfigured, restartRequired, identityLocked}`. `cluster` is null in standalone mode; otherwise it contains the fields in the deployment guide. `peerToken` and router `password` are always returned as empty strings. Responses are not cacheable.
-- `PUT /api/cluster/config` with `{nodeId, cluster}`: validate and atomically save connection settings for the next process restart. Blank or omitted secret fields retain the latest saved secrets; initial setup requires both credentials. This endpoint validates local CA files without contacting either device. The running controller, shared rules, and local rule overrides remain unchanged, and subsequent local settings writes preserve pending connection changes. Returns the same redacted shape as GET. An enabled cluster cannot be disabled or assigned a different node ID, peer ID, cluster ID, or initial writer through this endpoint. A pending first activation can be cancelled with `cluster: null` before restarting.
-- `POST /api/cluster/test-peer`: use the saved connection (including pending settings) to send one authenticated peer heartbeat; returns `{connected: true, nodeId}` or 502 on connection/authentication/identity failure. Does not save, pair, replicate rules, apply pending settings or contact OpenWrt. The peer must already be running matching settings.
-- `POST /api/cluster/bootstrap`: pair from the configured initial writer; returns `{initialized: true}`. The peer must be reachable and empty or have matching initial rules. Does not contact the router.
-- `POST /api/cluster/switchover` with `{target}`: make `target` (this node or its peer) the primary. Either node can request it. The primary role moves first, then the new primary points the router at itself. Requires the peer online, both nodes on the same committed state with nothing pending, and the new primary able to bind its listeners.
-- `POST /api/cluster/promote` with `{confirm: true}`: let this node save shared state alone while the peer is unreachable. Refused while the peer is online; use switchover instead. A backup becomes primary at a new epoch, which fences the old primary, and takes over ingress. Writes report `local_only` until the peer is back and has followed.
-- `POST /api/cluster/rejoin` with `{confirm: true}`: archive this node's state and adopt the peer primary's committed snapshot. This is needed only for `conflict`. A node that did not save alone follows the newer primary automatically.
-- `GET /api/cluster/transactions/{id}`: inspect a pending transaction or a retained request receipt. IDs can be transaction IDs (while pending) or the original `Idempotency-Key`. Recent 128 request results are retained; 404 requires refreshing current state, not assuming the operation never happened.
-- `GET /api/cluster/snapshot`: download the committed shared snapshot without credentials or local overrides.
-- `GET /api/node`: `{node: {id, ruleOverrides}, addresses, effectiveRules, rulesFile}`. `PUT /api/node` updates local overrides only, keyed by rule ID with optional `localHost`, `targetHost`, `localPort`, `targetPort`. Unspecified fields inherit shared values. Node identity is immutable while running; single-port overrides do not apply to ranges. OpenWrt mode requires matching ingress ports across nodes.
-- `GET /ready`: public, 200 only while forwarding is allowed and all active rules are listening; otherwise 503. Does not probe target application health.
+- `PUT /api/cluster/config` with `{nodeId, cluster}`: validate and atomically save connection settings for the next process restart. `cluster.mode` is `failover` (default) or `active`; failover mode also requires `primary` and the router fields. Blank or omitted secret fields retain the latest saved secrets. This endpoint validates local CA files without contacting either device. Returns the same redacted shape as GET. An enabled cluster cannot be disabled or assigned a different node ID, peer ID or cluster ID through this endpoint. A pending first activation can be cancelled with `cluster: null` before restarting.
+- `POST /api/cluster/test-peer`: use the saved connection (including pending settings) to send one authenticated heartbeat; returns `{connected: true, nodeId}` or 502 on connection, authentication or identity failure. Does not save, merge, apply pending settings or contact OpenWrt. The peer must already be running matching settings.
+- `POST /api/cluster/switchover` with `{target}`: failover mode only. Make `target` (this node or its peer) the primary, which then points the router at itself. Either node can request it. Switching to the peer requires it online and ready; switching to this node while the peer is offline is a manual takeover. Returns the new status, or 409 with the reason.
+- `GET /api/cluster/snapshot`: download the shared state, without credentials.
+- `GET /api/node`: `{id, addresses, rules, legacyOverrides, rulesFile}`. `rules` lists how each rule resolves on this node: `{id, localHost, targetHost, node?, error?}`, where `node` names the other cluster member a rule runs on instead. `legacyOverrides` lists rule IDs that still have overrides of earlier releases.
+- `DELETE /api/node/overrides`: drop those overrides once they are expressed with aliases; returns the same shape as GET.
+- `GET /ready`: public, 200 only while this node forwards and every active rule that runs here is listening; otherwise 503. Does not probe target application health.
 
-In a cluster, writes to shared state run on the primary. Shared state covers rules, accounts, API tokens, users and tenants.
+### Aliases
 
-- Rule mutations require `If-Match` with the ETag from `GET /api/rules`. The ETag is a version of the rules the caller can see, plus the caller's tenant record. Changes to another tenant's rules therefore do not invalidate it, and it reveals nothing about them.
-- Rule mutations also need a stable `Idempotency-Key` of 8–128 characters.
-- Account, token, user and tenant writes take no precondition. When their `Idempotency-Key` is missing, the server generates one.
+Aliases name addresses, like a hosts file shared by both nodes. A rule's `localHost` and `targetHost` take an IP address, a DNS host name, an alias, `self` or a node ID. Names are looked up in this order:
 
-The web UI sends these headers automatically. Requests on the backup are authenticated locally and forwarded to the primary. Stale versions or reused IDs with different content return 409. While the peer is unreachable the primary is read-only, unless it was promoted or took over, which allows local-only writes.
+1. `self`: this node's LAN address (`cluster.address`), or `127.0.0.1` on a standalone node.
+2. A node ID: that node's LAN address.
+3. An alias: its address for this node, else its default address. The value may itself be an alias.
+4. Anything else is used as is, and host names go to the system resolver.
 
-Ordinary successful writes have durably committed on both nodes. `X-Rule-Durability` is `replicated` or `local_only`; it does not mean listeners are ready. A lost commit confirmation returns 503 with `error: "sync_pending"` and an update identifier; the write may already exist on the peer. Query/retry with the same request ID and original precondition. Never blindly resubmit using a fresh ID after an uncertain result. An outcome persisted before an HTTP receipt could be saved is reported as already committed; refresh rather than executing it again.
+A rule whose listen address resolves to the other node's address runs only on that node; on this one its state is `remote`. Rule writes are refused if they would make rules overlap, or fail to resolve, on any node.
 
-The node link is not part of this HTTP API. Each node serves it on `cluster.address:cluster.peerPort` (default 9091) with mutual TLS 1.3: both nodes derive the same private CA from `peerToken` and the cluster ID, and each presents a certificate naming its node ID. Requests use protocol 4 (`heartbeat`, `snapshot`, `prepare`, `commit`, `handoff-prepare`, `handoff-commit`, `resume`, `yield`, `claim`, `mutate`), so both nodes must run releases with the same protocol. Requests must also match the cluster identity, sender and receiver node IDs, and pair topology. User cookies and API tokens are never accepted there. Mutations carry pair identity, writer epoch, parent checksum, transaction identity, and the acting user's ID. The writer re-checks that user's current role and tenant before executing. Arbitrary newer snapshots are not installed.
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/aliases` | – | `{nodes: {id, address?, self}[], builtin: Alias[], items: Alias[]}`. Members may read it, but see names only |
+| `PUT /api/aliases/{name}` | `{address?, nodes?, remark?}` | `Alias`; creates or replaces. Administrators only |
+| `DELETE /api/aliases/{name}` | – | `204`; `409 conflict` while a rule or alias uses it |
 
-Legacy `forward` imports/exports remain supported. `rulesFile` is independent of local settings; clustered state is recovered from the adjacent `.ha.json` atomic checkpoint. On first cluster activation, startup adopts existing standalone schema-1 rules into the configured cluster if no HA checkpoint exists. Existing cluster identities cannot be relabelled. See [deployment and recovery](ha-openwrt.md).
+```ts
+type Alias = {
+  name: string               // lowercase host name; not an IP, "self", "localhost" or a node ID
+  address?: string           // default for every node
+  nodes?: Record<string, string>   // per node ID; at least one of address or nodes
+  remark?: string
+  resolved: Record<string, string> // what the name stands for on each node
+  errors?: Record<string, string>  // nodes where it cannot be resolved
+  usedBy?: string            // a rule or alias that refers to it
+}
+```
+
+### Rule versions
+
+Rule writes accept `If-Match` with the ETag from `GET /api/rules`; successful rule writes return the new ETag. The ETag is a version of the rules the caller can see, plus the caller's tenant record, so changes to another tenant's rules do not invalidate it and it reveals nothing about them. A write whose `If-Match` no longer matches, for example because the rules changed meanwhile on the peer, returns `409 conflict`. The web UI sends it automatically.
+
+The node link is not part of this HTTP API. Each node serves it on `cluster.address:cluster.peerPort` (default 9091) with mutual TLS 1.3: both nodes derive the same private CA from `peerToken` and the cluster ID, and each presents a certificate naming its node ID. Requests use protocol 5 (`heartbeat`, `sync`, `claim`), so both nodes must run releases with the same protocol. Requests must also match the cluster identity, sender and receiver node IDs, and the settings both nodes must share (mode, primary, addresses, router, redirects). User cookies and API tokens are never accepted there.
+
+Legacy `forward` imports and exports remain supported. `rulesFile` holds the shared state of a node; in a cluster it is a view of the adjacent `<rulesFile>.sync.json` ledger, which records the version of every item. On first cluster activation, existing standalone rules are adopted. Rules files of earlier releases are upgraded on start. See [deployment and recovery](ha-openwrt.md).
 
 The web UI and the HTTP API share one listener (`api.host:api.port`, default `127.0.0.1:8080`). The UI is served from `/`; the API lives under `/api`.
 
@@ -44,7 +67,7 @@ Conventions:
 
 - JSON in and out, `camelCase` keys. Timestamps are RFC 3339 strings unless noted (`t` fields in metric points are unix seconds).
 - Byte counters are integers in bytes; rates are bytes per second.
-- Errors: non-2xx status with `{"error": "<code>", "message": "<human readable>", "field"?: "<field path>"}`. Codes used: `bad_request`, `validation`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `quota_exceeded`, `rate_limited`, `not_initialized`, `already_initialized`, `unavailable`, `sync_pending`, `internal`, `not_supported`.
+- Errors: non-2xx status with `{"error": "<code>", "message": "<human readable>", "field"?: "<field path>"}`. Codes used: `bad_request`, `validation`, `unauthorized`, `forbidden`, `not_found`, `conflict`, `quota_exceeded`, `rate_limited`, `not_initialized`, `already_initialized`, `unavailable`, `internal`, `not_supported`.
 
 ## Authentication
 
@@ -65,7 +88,7 @@ When no administrator exists yet (`initialized=false`), the server log prints a 
 - If an account with that username exists, it resets the password and makes the account an enabled administrator.
 - Otherwise it creates a new administrator.
 
-Either way, every session of that account is signed out. Recovery ends after one successful setup. In a cluster, the reset is a normal replicated write, so it applies on both nodes.
+Either way, every session of that account is signed out. Recovery ends after one successful setup. In a cluster, the reset is an ordinary write of the shared accounts, so it reaches both nodes.
 
 Public endpoints (no auth): `GET /health`, `GET /ready`, `GET /api/version`, `GET /api/auth/state`, `POST /api/auth/login`, `POST /api/auth/setup`. Everything else under `/api` returns `401 unauthorized` without valid credentials.
 
@@ -94,12 +117,7 @@ type AuthState = {
 type ApiToken = { id: string; name: string; prefix: string; createdAt: string }
 ```
 
-Upgrading from a single-admin release keeps working credentials:
-
-- A standalone node turns the old administrator, its API tokens and its open sessions into the first administrator account at startup.
-- A cluster does the same through the primary once the nodes are paired.
-
-From then on, the primary's accounts are the cluster's accounts. A node that was set up before pairing adopts them, and its old local administrator is dropped once the shared accounts exist.
+Upgrading from a single-admin release keeps working credentials: every node turns its old administrator, its API tokens and its open sessions into an administrator account at startup. In a cluster the accounts of both nodes then merge. If both nodes had an account with the same username, the younger one gets the suffix `-` plus the last four characters of its ID; rename or delete it as needed.
 
 ## Users and tenants
 
@@ -171,9 +189,9 @@ type Rule = {
   name: string
   type: RuleType
   status: RuleStatus         // "active" rules are started
-  localHost: string          // listen address, e.g. "0.0.0.0", "::", "192.168.1.3"
+  localHost: string          // listen address, e.g. "0.0.0.0", "::", "192.168.1.3", "self", an alias or node ID; empty = all
   localPort?: number         // single mapping ...
-  targetHost: string
+  targetHost: string         // IP, host name, alias, "self" or node ID
   targetPort?: number
   localPortRange?: [number, number]   // ... or a one-to-one port range; same length on both sides
   targetPortRange?: [number, number]
@@ -191,9 +209,10 @@ type Rule = {
   }
 }
 
-type RuleState = "running" | "partial" | "error" | "stopped" | "suspended"
-// running: all listeners up; partial: some ports failed; error: none up; stopped: status inactive;
-// suspended: active, but the owning tenant is over its traffic quota
+type RuleState = "running" | "partial" | "error" | "stopped" | "suspended" | "remote"
+// running: all listeners up; partial: some ports failed; error: none up; stopped: status inactive
+// or, in failover mode, this node does not forward; suspended: active, but the owning tenant is over
+// its traffic quota; remote: listens on the other cluster member's address and runs only there
 
 type Counters = {
   activeConnections: number

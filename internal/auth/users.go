@@ -308,6 +308,9 @@ func (s *Service) CreateTenant(in TenantInput) (config.Tenant, error) {
 		if c.Access.Tenant(t.ID) != nil {
 			return &config.FieldError{Field: "id", Msg: fmt.Sprintf("tenant id %q already exists", t.ID)}
 		}
+		if err := c.Access.CheckRanges(&t); err != nil {
+			return err
+		}
 		c.Access.Tenants = append(c.Access.Tenants, t)
 		return nil
 	})
@@ -327,6 +330,9 @@ func (s *Service) UpdateTenant(id string, in TenantInput) (config.Tenant, error)
 			return ErrNoTenant
 		}
 		if err := in.apply(t); err != nil {
+			return err
+		}
+		if err := c.Access.CheckRanges(t); err != nil {
 			return err
 		}
 		for i := range c.Forward {

@@ -155,9 +155,6 @@ func TestDisabledUsersCannotSignIn(t *testing.T) {
 	if _, err := s.Login("alice", "password123", "1.2.3.4"); err != ErrInvalidCredentials {
 		t.Fatalf("disabled login: %v", err)
 	}
-	if _, err := s.PrincipalFor(u.ID); err != ErrSignedOut {
-		t.Fatalf("disabled actor: %v", err)
-	}
 	if err := s.DeleteTenant("team1"); err != ErrTenantInUse {
 		t.Fatalf("delete tenant in use: %v", err)
 	}

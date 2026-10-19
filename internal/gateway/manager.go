@@ -36,6 +36,9 @@ const (
 	StateStopped = "stopped"
 	// StateSuspended means the owning tenant exhausted its traffic quota.
 	StateSuspended = "suspended"
+	// StateRemote means the rule listens on the other cluster member's
+	// address and runs only there.
+	StateRemote = "remote"
 )
 
 type Manager struct {
@@ -45,7 +48,9 @@ type Manager struct {
 	mu        sync.Mutex // serializes mutations
 	rmu       sync.RWMutex
 	runners   map[config.RuleID]*proxy.Runner
-	errs      map[config.RuleID]string // active rules that could not start at all
+	applied   map[config.RuleID]config.Rule // the resolved rule each runner serves
+	remote    map[config.RuleID]string      // rules that run on another node, by node ID
+	errs      map[config.RuleID]string      // active rules that could not start at all
 	clustered bool
 	prepared  bool                            // clustered: runners may bind; set by the first Prepare
 	serving   atomic.Bool                     // clustered: the forwarding gate, see SetServing
@@ -56,8 +61,16 @@ func New(store *config.Store, broker *events.Broker) *Manager {
 	return &Manager{
 		store: store, broker: broker, clustered: store.Get().Cluster != nil,
 		runners: make(map[config.RuleID]*proxy.Runner),
+		applied: make(map[config.RuleID]config.Rule),
+		remote:  make(map[config.RuleID]string),
 		errs:    make(map[config.RuleID]string),
 	}
+}
+
+// hosts resolves aliases for this node in the current shared state.
+func (m *Manager) hosts() config.Hosts {
+	cfg := m.store.Get()
+	return cfg.Hosts(cfg.Node.ID)
 }
 
 // Start launches every active rule in the current config.
@@ -69,13 +82,14 @@ func (m *Manager) Start() {
 	}
 	m.prepared = true
 	cfg := m.store.Get()
+	h := cfg.Hosts(cfg.Node.ID)
 	for i := range cfg.Forward {
 		r := &cfg.Forward[i]
 		switch {
 		case r.ID == "":
 			slog.Warn("skipping invalid config entry", "index", i, "reason", "missing id")
 		case m.runnable(r):
-			m.start(r)
+			m.start(r, h)
 		default:
 			slog.Info("skipping inactive rule", "ruleId", string(r.ID), "name", r.Name, "status", r.Status)
 		}
@@ -91,33 +105,40 @@ func (m *Manager) Stop() {
 	for id, rn := range m.runners {
 		rn.Stop()
 		delete(m.runners, id)
+		delete(m.applied, id)
 	}
 }
 
-func (m *Manager) start(r *config.Rule) {
+// start resolves r for this node and binds it, unless it runs elsewhere.
+func (m *Manager) start(r *config.Rule, h config.Hosts) {
 	if m.clustered && !m.prepared {
 		return
 	}
-	effective, err := m.store.Get().Node.Resolve(*r)
+	effective, elsewhere, err := h.Place(*r)
 	var rn *proxy.Runner
-	if err == nil {
+	if err == nil && elsewhere == "" {
 		rn, err = proxy.StartGuarded(&effective, m.Serving)
 	}
 	m.rmu.Lock()
 	defer m.rmu.Unlock()
-	if err != nil {
+	switch {
+	case err != nil:
 		m.errs[r.ID] = err.Error()
 		slog.Error("invalid rule", "ruleId", string(r.ID), "name", r.Name, "err", err)
-		return
+	case elsewhere != "":
+		m.remote[r.ID] = elsewhere
+	default:
+		m.runners[r.ID] = rn
+		m.applied[r.ID] = effective
 	}
-	delete(m.errs, r.ID)
-	m.runners[r.ID] = rn
 }
 
 func (m *Manager) stop(id config.RuleID) {
 	m.rmu.Lock()
 	rn := m.runners[id]
 	delete(m.runners, id)
+	delete(m.applied, id)
+	delete(m.remote, id)
 	delete(m.errs, id)
 	m.rmu.Unlock()
 	if rn != nil {
@@ -160,6 +181,7 @@ func (m *Manager) SetSuspended(tenants map[string]bool) {
 	set := maps.Clone(tenants)
 	m.suspended.Store(&set)
 	changed := false
+	h := m.hosts()
 	for i := range rules {
 		r := &rules[i]
 		switch now := m.runnable(r); {
@@ -167,7 +189,7 @@ func (m *Manager) SetSuspended(tenants map[string]bool) {
 			m.stop(r.ID)
 			changed = true
 		case !was[r.ID] && now && (!m.clustered || m.prepared):
-			m.start(r)
+			m.start(r, h)
 			changed = true
 		}
 	}
@@ -188,41 +210,34 @@ func (m *Manager) SetSuspended(tenants map[string]bool) {
 	}
 }
 
-// reconcile brings the runtime of one rule from old to next. Either may be
-// nil (created / deleted). Policy-only changes are applied in place.
-func (m *Manager) reconcile(old, next *config.Rule) {
+// reconcile brings the runtime of rule id to next, which is nil for a
+// deleted rule. Policy-only changes are applied in place, and a rule whose
+// resolved form did not change is left alone.
+func (m *Manager) reconcile(id config.RuleID, next *config.Rule, h config.Hosts) {
 	if next == nil || !m.runnable(next) {
-		if next != nil {
-			m.stop(next.ID)
-		} else {
-			m.stop(old.ID)
-		}
+		m.stop(id)
 		return
 	}
 	if m.clustered && !m.prepared {
 		return
 	}
-	effective, err := m.store.Get().Node.Resolve(*next)
-	if err != nil {
-		m.stop(next.ID)
-		m.rmu.Lock()
-		m.errs[next.ID] = err.Error()
-		m.rmu.Unlock()
-		return
-	}
-	next = &effective
-	if old != nil {
-		resolved, _ := m.store.Get().Node.Resolve(*old)
-		old = &resolved
-	}
-	rn := m.Runner(next.ID)
-	if rn != nil && old != nil && old.BindKey() == next.BindKey() {
-		if err := rn.Apply(next); err == nil {
+	effective, elsewhere, err := h.Place(*next)
+	m.rmu.RLock()
+	rn, prev, bound := m.runners[id], m.applied[id], m.runners[id] != nil
+	m.rmu.RUnlock()
+	if err == nil && elsewhere == "" && bound {
+		if reflect.DeepEqual(prev, effective) {
+			return
+		}
+		if prev.BindKey() == effective.BindKey() && rn.Apply(&effective) == nil {
+			m.rmu.Lock()
+			m.applied[id] = effective
+			m.rmu.Unlock()
 			return
 		}
 	}
-	m.stop(next.ID)
-	m.start(next)
+	m.stop(id)
+	m.start(next, h)
 }
 
 func (m *Manager) Runner(id config.RuleID) *proxy.Runner {
@@ -243,8 +258,10 @@ func (m *Manager) Runners() map[config.RuleID]*proxy.Runner {
 }
 
 type Runtime struct {
-	State     string
-	Error     string
+	State string
+	Error string
+	// Node is the other cluster member a remote rule runs on.
+	Node      string
 	Listeners int
 	Failures  []proxy.Failure
 	StartedAt time.Time
@@ -257,15 +274,21 @@ func (m *Manager) Runtime(r *config.Rule) Runtime { return m.runtime(r, true) }
 func (m *Manager) State(r *config.Rule) string { return m.runtime(r, false).State }
 
 func (m *Manager) runtime(r *config.Rule, withSnapshot bool) Runtime {
-	if !r.Active() || (m.clustered && !m.Serving()) {
+	if !r.Active() {
+		return Runtime{State: StateStopped}
+	}
+	m.rmu.RLock()
+	rn, errMsg, elsewhere := m.runners[r.ID], m.errs[r.ID], m.remote[r.ID]
+	m.rmu.RUnlock()
+	if elsewhere != "" {
+		return Runtime{State: StateRemote, Node: elsewhere, Error: "listens on the address of node " + elsewhere}
+	}
+	if m.clustered && !m.Serving() {
 		return Runtime{State: StateStopped}
 	}
 	if !m.runnable(r) {
 		return Runtime{State: StateSuspended, Error: "tenant traffic quota exceeded"}
 	}
-	m.rmu.RLock()
-	rn, errMsg := m.runners[r.ID], m.errs[r.ID]
-	m.rmu.RUnlock()
 	if rn == nil {
 		if errMsg == "" {
 			errMsg = "not running"
@@ -316,21 +339,61 @@ func nextID(c *config.Config) config.RuleID {
 	return config.RuleID(strconv.Itoa(maxID + 1))
 }
 
-// checkConflicts rejects active rules that would bind overlapping sockets.
-func checkConflicts(rules []config.Rule) error {
-	for i := range rules {
-		a := &rules[i]
-		if !a.Active() {
-			continue
+// problems lists, per node, the active rules that cannot be resolved there
+// and the pairs that would bind overlapping sockets. Keys identify each
+// problem so a change can be checked for new ones only.
+func problems(c *config.Config) map[string]error {
+	out := map[string]error{}
+	ids := c.NodeIDs()
+	for _, node := range ids {
+		where := ""
+		if len(ids) > 1 {
+			where = " on node " + node
 		}
-		for j := i + 1; j < len(rules); j++ {
-			b := &rules[j]
-			if b.Active() && a.ListenOverlaps(b) {
-				return &ConflictError{fmt.Sprintf("rule %q listens on an address that overlaps rule %q", b.ID, a.ID), []config.RuleID{a.ID, b.ID}}
+		h := c.Hosts(node)
+		var placed []config.Rule
+		for _, r := range c.Forward {
+			if !r.Active() {
+				continue
+			}
+			effective, elsewhere, err := h.Place(r)
+			switch {
+			case err != nil:
+				out[node+"|"+string(r.ID)] = &ConflictError{fmt.Sprintf("rule %q%s: %v", r.ID, where, err), []config.RuleID{r.ID}}
+			case elsewhere == "":
+				placed = append(placed, effective)
+			}
+		}
+		for i := range placed {
+			a := &placed[i]
+			for j := i + 1; j < len(placed); j++ {
+				if b := &placed[j]; a.ListenOverlaps(b) {
+					pair := []string{string(a.ID), string(b.ID)}
+					slices.Sort(pair)
+					out[node+"|"+pair[0]+"|"+pair[1]] = &ConflictError{fmt.Sprintf("rule %q listens on an address that overlaps rule %q%s", b.ID, a.ID, where), []config.RuleID{a.ID, b.ID}}
+				}
 			}
 		}
 	}
-	return nil
+	return out
+}
+
+// firstProblem returns one problem of next that the current state does not
+// have, so an edit is refused only for what it breaks itself. State merged
+// from the peer may already hold problems that this node did not cause.
+func (m *Manager) firstProblem(next *config.Config) error {
+	before, after := problems(m.store.Get()), problems(next)
+	keys := make([]string, 0, len(after))
+	for k := range after {
+		if before[k] == nil {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	return after[keys[0]]
 }
 
 func prepare(r *config.Rule) error {
@@ -361,7 +424,7 @@ func (m *Manager) Create(scope Scope, r config.Rule) (config.Rule, error) {
 	if err != nil {
 		return r, err
 	}
-	m.reconcile(nil, &r)
+	m.reconcile(r.ID, &r, m.hosts())
 	slog.Info("rule created", "ruleId", string(r.ID), "name", r.Name)
 	m.publish("created", r.ID)
 	return r, nil
@@ -375,13 +438,13 @@ func (m *Manager) Update(scope Scope, id config.RuleID, r config.Rule) (config.R
 	if err := prepare(&r); err != nil {
 		return r, err
 	}
-	old, err := m.replace(scope, id, func(c *config.Config, old *config.Rule) (config.Rule, error) {
+	_, err := m.replace(scope, id, func(c *config.Config, old *config.Rule) (config.Rule, error) {
 		return r, scope.admit(c, &r, old)
 	})
 	if err != nil {
 		return r, err
 	}
-	m.reconcile(&old, &r)
+	m.reconcile(id, &r, m.hosts())
 	slog.Info("rule updated", "ruleId", string(id), "name", r.Name)
 	m.publish("updated", id)
 	return r, nil
@@ -429,7 +492,7 @@ func (m *Manager) delete(scope Scope, id config.RuleID) error {
 	if err != nil {
 		return err
 	}
-	m.reconcile(&old, nil)
+	m.reconcile(id, nil, m.hosts())
 	slog.Info("rule deleted", "ruleId", string(id), "name", old.Name)
 	return nil
 }
@@ -460,7 +523,7 @@ func (m *Manager) setActive(scope Scope, id config.RuleID, active bool) (config.
 		return next, err
 	}
 	if old.Status != next.Status {
-		m.reconcile(&old, &next)
+		m.reconcile(id, &next, m.hosts())
 		slog.Info("rule status changed", "ruleId", string(id), "status", status)
 	}
 	return next, nil
@@ -476,7 +539,7 @@ func (m *Manager) Restart(scope Scope, id config.RuleID) (config.Rule, error) {
 	}
 	m.stop(id)
 	if m.runnable(&r) && (!m.clustered || m.prepared) {
-		m.start(&r)
+		m.start(&r, m.hosts())
 	}
 	m.publish("updated", id)
 	return r, nil
@@ -622,51 +685,37 @@ func (m *Manager) Reload() (SyncResult, *config.Config, error) {
 	if err != nil {
 		return SyncResult{}, nil, err
 	}
-	var res SyncResult
-	if !reflect.DeepEqual(old.Node, cur.Node) {
-		for id := range m.Runners() {
-			m.stop(id)
-		}
-		for i := range cur.Forward {
-			if m.runnable(&cur.Forward[i]) {
-				m.start(&cur.Forward[i])
-			}
-		}
-		res.Updated = len(cur.Forward)
-	} else {
-		res = m.sync(old.Forward, cur.Forward)
-	}
+	res := m.sync(old.Forward, cur.Forward)
 	slog.Info("configuration reloaded", "added", res.Added, "updated", res.Updated, "removed", res.Removed)
 	m.publish("reloaded", "")
 	return res, cur, nil
 }
 
-// sync reconciles the runtime from one rule list to another.
+// sync reconciles the runtime from one rule list to another. Every rule is
+// resolved again, since a changed alias moves rules whose text is the same.
 func (m *Manager) sync(before, after []config.Rule) SyncResult {
 	var res SyncResult
 	prev := make(map[config.RuleID]*config.Rule, len(before))
 	for i := range before {
 		prev[before[i].ID] = &before[i]
 	}
+	h := m.hosts()
 	// Stop removed rules first so their ports are free for new ones.
-	for id, o := range prev {
+	for id := range prev {
 		if !slices.ContainsFunc(after, func(r config.Rule) bool { return r.ID == id }) {
-			m.reconcile(o, nil)
+			m.reconcile(id, nil, h)
 			res.Removed++
 		}
 	}
 	for i := range after {
 		r := &after[i]
-		o := prev[r.ID]
-		switch {
+		switch o := prev[r.ID]; {
 		case o == nil:
 			res.Added++
-		case ruleEqual(o, r):
-			continue
-		default:
+		case !ruleEqual(o, r):
 			res.Updated++
 		}
-		m.reconcile(o, r)
+		m.reconcile(r.ID, r, h)
 	}
 	return res
 }

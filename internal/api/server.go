@@ -50,11 +50,6 @@ type Server struct {
 func Start(d Deps) (*Server, error) {
 	s := &Server{Deps: d, boot: d.Store.Get()}
 	s.static = newStaticFS(d.Web)
-	if d.Cluster != nil {
-		// Edits forwarded by the peer over the node link run here when this
-		// node is the configuration writer.
-		d.Cluster.SetMutator(s.peerMutation)
-	}
 	c := s.boot.API
 	addr := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 	ln, err := net.Listen("tcp", addr)
@@ -100,11 +95,9 @@ func (s *Server) routes() http.Handler {
 	a("PUT /api/cluster/config", s.putClusterConnection)
 	a("POST /api/cluster/test-peer", s.testPeerConnection)
 	a("GET /api/cluster/snapshot", s.clusterSnapshot)
-	a("POST /api/cluster/bootstrap", s.clusterBootstrap)
-	a("POST /api/cluster/{action}", s.clusterAction)
-	a("GET /api/cluster/transactions/{id}", s.clusterTransaction)
+	a("POST /api/cluster/switchover", s.clusterSwitchover)
 	a("GET /api/node", s.getNode)
-	a("PUT /api/node", s.putNode)
+	a("DELETE /api/node/overrides", s.clearNodeOverrides)
 	a("POST /api/system/restart", s.restart)
 
 	m("GET /api/rules", s.listRules)
@@ -123,6 +116,10 @@ func (s *Server) routes() http.Handler {
 	m("GET /api/metrics/realtime", s.metricsRealtime)
 	m("GET /api/metrics/history", s.metricsHistory)
 	m("GET /api/metrics/top", s.metricsTop)
+
+	m("GET /api/aliases", s.listAliases)
+	a("PUT /api/aliases/{name}", s.putAlias)
+	a("DELETE /api/aliases/{name}", s.deleteAlias)
 
 	a("GET /api/dns", s.listDNS)
 	a("POST /api/dns/refresh", s.refreshDNS)
@@ -151,11 +148,11 @@ func (s *Server) routes() http.Handler {
 	})
 	mux.Handle("/", s.static)
 
-	return s.withRecover(s.withHeaders(s.withCORS(s.withAuth(s.withClusterWrites(mux)))))
+	return s.withRecover(s.withHeaders(s.withCORS(s.withAuth(s.withRuleVersion(mux)))))
 }
 
-// sharedRoutes registers the writes to replicated state. In a cluster they
-// run on the writer through Execute, so both muxes share this table.
+// sharedRoutes registers the writes to the shared state. Every node applies
+// them locally; a cluster then merges them into the peer.
 func (s *Server) sharedRoutes(mux *http.ServeMux) {
 	h := func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, fn) }
 	m := func(pattern string, fn http.HandlerFunc) { mux.HandleFunc(pattern, member(fn)) }
@@ -270,9 +267,9 @@ func (s *Server) withCORS(next http.Handler) http.Handler {
 		if s.boot.API.EnableCors && strings.HasPrefix(r.URL.Path, "/api/") {
 			// Credentials are not allowed cross-origin, so only API tokens work.
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-			w.Header().Set("Access-Control-Expose-Headers", "ETag, X-Rule-Durability")
+			w.Header().Set("Access-Control-Expose-Headers", "ETag")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, Idempotency-Key")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -333,11 +330,9 @@ func failErr(w http.ResponseWriter, err error) {
 		ce      *gateway.ConflictError
 		qe      *gateway.QuotaError
 		rl      *auth.RateLimitError
-		pending *ha.PendingError
+		refused *ha.RefusedError
 	)
 	switch {
-	case errors.As(err, &pending):
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "sync_pending", "message": pending.Error(), "updateId": pending.ID})
 	case errors.As(err, &fe):
 		writeJSON(w, http.StatusBadRequest, apiError{"validation", fe.Msg, fe.Field})
 	case errors.Is(err, config.ErrRevisionConflict):
@@ -346,6 +341,8 @@ func failErr(w http.ResponseWriter, err error) {
 		fail(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 	case errors.As(err, &ce):
 		fail(w, http.StatusConflict, "conflict", ce.Msg)
+	case errors.As(err, &refused):
+		fail(w, http.StatusConflict, "conflict", refused.Message)
 	case errors.As(err, &qe):
 		fail(w, http.StatusConflict, "quota_exceeded", qe.Msg)
 	case errors.Is(err, auth.ErrMigrating):
@@ -360,7 +357,7 @@ func failErr(w http.ResponseWriter, err error) {
 	case errors.As(err, &rl):
 		w.Header().Set("Retry-After", strconv.Itoa(int(rl.RetryAfter.Seconds())+1))
 		fail(w, http.StatusTooManyRequests, "rate_limited", rl.Error())
-	case errors.Is(err, gateway.ErrNotFound), errors.Is(err, auth.ErrNotFound):
+	case errors.Is(err, gateway.ErrNotFound), errors.Is(err, gateway.ErrAliasNotFound), errors.Is(err, auth.ErrNotFound):
 		fail(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		fail(w, http.StatusUnauthorized, "unauthorized", err.Error())

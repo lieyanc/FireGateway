@@ -12,38 +12,48 @@ import (
 )
 
 var ErrRevisionConflict = errors.New("rule revision changed; refresh and retry")
-var ErrClusterUnavailable = errors.New("cluster is not synchronized; rule writes are unavailable")
+var ErrClusterUnavailable = errors.New("cluster replication is not ready; rule writes are unavailable")
 
-// RuleSet is an immutable, complete publication. Revision is scoped to ClusterID.
+// SchemaVersion is the current rules file format. Versions 1 and 2 are read
+// and rewritten on first start.
+const SchemaVersion = 3
+
+// RuleSet is the shared state of a node: forwarding rules, address aliases
+// and accounts. Checksum covers the content only, so two nodes holding the
+// same state agree on it; Revision counts local changes and is for display.
 type RuleSet struct {
-	SchemaVersion  int    `json:"schemaVersion"`
-	ClusterID      string `json:"clusterId"`
-	Revision       int64  `json:"revision"`
-	WriterEpoch    int64  `json:"writerEpoch,omitempty"`
-	WriterID       string `json:"writerId,omitempty"`
-	ParentChecksum string `json:"parentChecksum,omitempty"`
-	Checksum       string `json:"checksum"`
-	Rules          []Rule `json:"rules"`
-	// Access is omitted until accounts are migrated, so older snapshots keep
-	// their checksums.
+	SchemaVersion int     `json:"schemaVersion"`
+	ClusterID     string  `json:"clusterId"`
+	Revision      int64   `json:"revision"`
+	Checksum      string  `json:"checksum"`
+	Rules         []Rule  `json:"rules"`
+	Aliases       []Alias `json:"aliases,omitempty"`
+	// Access is omitted until accounts are migrated.
 	Access *Access `json:"access,omitempty"`
 }
 
-// MaxSnapshotSize bounds a publication, including accounts.
+// MaxSnapshotSize bounds the shared state, including accounts.
 const MaxSnapshotSize = 1 << 20
 
-func NewRuleSet(clusterID string, revision int64, rules []Rule, access *Access) RuleSet {
+func NewRuleSet(clusterID string, revision int64, rules []Rule, aliases []Alias, access *Access) RuleSet {
 	if rules == nil {
 		rules = []Rule{}
 	}
-	s := RuleSet{SchemaVersion: 1, ClusterID: clusterID, Revision: revision, Rules: rules, Access: access.Clone()}
+	s := RuleSet{SchemaVersion: SchemaVersion, ClusterID: clusterID, Revision: revision, Rules: rules, Aliases: aliases, Access: access.Clone()}
+	if len(s.Aliases) == 0 {
+		s.Aliases = nil
+	}
 	s.Checksum = s.digest()
 	return s
 }
 
 func (s RuleSet) digest() string {
-	s.Checksum = ""
-	b, _ := json.Marshal(s)
+	b, _ := json.Marshal(struct {
+		ClusterID string  `json:"clusterId"`
+		Rules     []Rule  `json:"rules"`
+		Aliases   []Alias `json:"aliases,omitempty"`
+		Access    *Access `json:"access,omitempty"`
+	}{s.ClusterID, s.Rules, s.Aliases, s.Access})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
@@ -52,11 +62,8 @@ func (s RuleSet) Verify() error {
 	if b, _ := json.Marshal(s); len(b) > MaxSnapshotSize {
 		return errors.New("rule snapshot exceeds the 1 MiB limit")
 	}
-	if (s.SchemaVersion != 1 && s.SchemaVersion != 2) || s.Revision < 1 || s.Rules == nil {
+	if s.SchemaVersion != SchemaVersion || s.Revision < 1 || s.Rules == nil {
 		return errors.New("invalid rule snapshot version or rules")
-	}
-	if s.SchemaVersion == 2 && (s.WriterEpoch < 1 || ValidateID(RuleID(s.WriterID)) != nil) {
-		return errors.New("invalid writer authorization")
 	}
 	if s.Checksum != s.digest() {
 		return errors.New("rule snapshot checksum mismatch")
@@ -74,6 +81,17 @@ func (s RuleSet) Verify() error {
 			return fmt.Errorf("rule %s has an owner but no tenants are defined", r.ID)
 		}
 	}
+	names := map[string]bool{}
+	for i := range s.Aliases {
+		a := &s.Aliases[i]
+		if err := a.Validate(); err != nil {
+			return fmt.Errorf("alias %s: %w", a.Name, err)
+		}
+		if names[a.Name] {
+			return fmt.Errorf("duplicate alias %s", a.Name)
+		}
+		names[a.Name] = true
+	}
 	if s.Access != nil {
 		if err := s.Access.Validate(s.Rules); err != nil {
 			return err
@@ -82,14 +100,66 @@ func (s RuleSet) Verify() error {
 	return nil
 }
 
+// legacyRuleSet is the format of releases with a single configuration
+// writer. Its checksum also covered the revision and writer fields.
+type legacyRuleSet struct {
+	SchemaVersion  int     `json:"schemaVersion"`
+	ClusterID      string  `json:"clusterId"`
+	Revision       int64   `json:"revision"`
+	WriterEpoch    int64   `json:"writerEpoch,omitempty"`
+	WriterID       string  `json:"writerId,omitempty"`
+	ParentChecksum string  `json:"parentChecksum,omitempty"`
+	Checksum       string  `json:"checksum"`
+	Rules          []Rule  `json:"rules"`
+	Access         *Access `json:"access,omitempty"`
+}
+
+// ParseRuleSet decodes a rules snapshot of any supported format and verifies
+// it. Older formats are converted to the current one.
+func ParseRuleSet(b []byte) (RuleSet, error) {
+	var head struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return RuleSet{}, err
+	}
+	if head.SchemaVersion == SchemaVersion {
+		var s RuleSet
+		if err := json.Unmarshal(b, &s); err != nil {
+			return RuleSet{}, err
+		}
+		return s, s.Verify()
+	}
+	var old legacyRuleSet
+	if err := json.Unmarshal(b, &old); err != nil {
+		return RuleSet{}, err
+	}
+	if old.SchemaVersion != 1 && old.SchemaVersion != 2 {
+		return RuleSet{}, fmt.Errorf("unsupported rules schema version %d", old.SchemaVersion)
+	}
+	sum := old.Checksum
+	old.Checksum = ""
+	raw, _ := json.Marshal(old)
+	h := sha256.Sum256(raw)
+	if hex.EncodeToString(h[:]) != sum {
+		return RuleSet{}, errors.New("rule snapshot checksum mismatch")
+	}
+	revision := old.Revision
+	if revision < 1 {
+		revision = 1
+	}
+	s := NewRuleSet(old.ClusterID, revision, old.Rules, nil, old.Access)
+	return s, s.Verify()
+}
+
 func sameRules(a, b []Rule) bool {
-	x, _ := json.Marshal(NewRuleSet("", 1, a, nil).Rules)
-	y, _ := json.Marshal(NewRuleSet("", 1, b, nil).Rules)
+	x, _ := json.Marshal(NewRuleSet("", 1, a, nil, nil).Rules)
+	y, _ := json.Marshal(NewRuleSet("", 1, b, nil, nil).Rules)
 	return string(x) == string(y)
 }
 
-// RuleBackend provides the single authoritative compare-and-swap operation.
-// A successful commit may precede local cache persistence; the next sync recovers it.
+// RuleBackend records a local change of the shared state, e.g. in the
+// replication log of a cluster, and returns the state to install.
 type RuleBackend interface {
 	Commit(previous, next RuleSet) (RuleSet, error)
 }
@@ -107,7 +177,7 @@ func openRules(path string, legacy []Rule, clusterID string) (*RuleStore, error)
 	s := &RuleStore{path: path, clustered: clusterID != ""}
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		s.cur = NewRuleSet(clusterID, 1, legacy, nil)
+		s.cur = NewRuleSet(clusterID, 1, legacy, nil, nil)
 		if err := s.cur.Verify(); err != nil {
 			return nil, err
 		}
@@ -116,36 +186,34 @@ func openRules(path string, legacy []Rule, clusterID string) (*RuleStore, error)
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.cur); err != nil {
+	var head struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	_ = json.Unmarshal(b, &head)
+	if s.cur, err = ParseRuleSet(b); err != nil {
 		return nil, err
 	}
-	if err := s.cur.Verify(); err != nil {
-		return nil, err
-	}
+	rewrite := head.SchemaVersion != SchemaVersion
 	if s.cur.ClusterID != clusterID {
-		// First activation adopts standalone rules at startup, after the node
-		// config was saved. Repeating after a crash is safe; existing cluster
-		// identities and replicated snapshots can never be relabelled.
-		if s.cur.ClusterID != "" || clusterID == "" || s.cur.SchemaVersion != 1 || s.cur.WriterEpoch != 0 || s.cur.WriterID != "" {
-			return nil, fmt.Errorf("rules file belongs to cluster %q, configured cluster is %q; use a separate rulesFile when joining or leaving a cluster", s.cur.ClusterID, clusterID)
+		// Standalone rules are adopted when a cluster is first enabled, and a
+		// node that leaves a cluster keeps its copy of the shared state. A file
+		// of one cluster is never relabelled for another.
+		if s.cur.ClusterID != "" && clusterID != "" {
+			return nil, fmt.Errorf("rules file belongs to cluster %q, configured cluster is %q; use a separate rulesFile when joining another cluster", s.cur.ClusterID, clusterID)
 		}
-		if _, err := os.Stat(path + ".ha.json"); !errors.Is(err, os.ErrNotExist) {
-			return nil, errors.New("cannot adopt standalone rules with an existing or inaccessible HA checkpoint")
-		}
-		next := NewRuleSet(clusterID, s.cur.Revision, s.cur.Rules, s.cur.Access)
-		if err := next.Verify(); err != nil {
+		s.cur = NewRuleSet(clusterID, s.cur.Revision, s.cur.Rules, s.cur.Aliases, s.cur.Access)
+		if err := s.cur.Verify(); err != nil {
 			return nil, err
 		}
-		if len(legacy) > 0 && !sameRules(legacy, next.Rules) {
-			return nil, errors.New("inline rules conflict with the standalone snapshot")
-		}
-		if err := writeJSONFile(path, next); err != nil {
-			return nil, err
-		}
-		s.cur = next
+		rewrite = true
 	}
 	if len(legacy) > 0 && !sameRules(legacy, s.cur.Rules) {
 		return nil, errors.New("both inline forward and rulesFile contain different rules; resolve the conflict before migration")
+	}
+	if rewrite {
+		if err := writeJSONFile(path, s.cur); err != nil {
+			return nil, err
+		}
 	}
 	return s, nil
 }
@@ -159,7 +227,8 @@ func (s *RuleStore) Snapshot() RuleSet {
 	_ = json.Unmarshal(b, &out)
 	return out
 }
-// Access returns a copy of the replicated accounts, or nil before migration.
+
+// Access returns a copy of the shared accounts, or nil before migration.
 func (s *RuleStore) Access() *Access {
 	s.rw.RLock()
 	defer s.rw.RUnlock()
@@ -167,14 +236,14 @@ func (s *RuleStore) Access() *Access {
 }
 func (s *RuleStore) SetBackend(b RuleBackend) { s.mu.Lock(); defer s.mu.Unlock(); s.backend = b }
 
-func (s *RuleStore) Update(previous RuleSet, rules []Rule, access *Access) (RuleSet, error) {
+func (s *RuleStore) Update(previous RuleSet, rules []Rule, aliases []Alias, access *Access) (RuleSet, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur := s.Snapshot()
 	if previous.Checksum != cur.Checksum {
 		return cur, ErrRevisionConflict
 	}
-	next := NewRuleSet(cur.ClusterID, cur.Revision+1, rules, access)
+	next := NewRuleSet(cur.ClusterID, cur.Revision+1, rules, aliases, access)
 	if err := next.Verify(); err != nil {
 		return cur, err
 	}
@@ -197,36 +266,22 @@ func (s *RuleStore) Update(previous RuleSet, rules []Rule, access *Access) (Rule
 	return next, nil
 }
 
-func (s *RuleStore) Install(next RuleSet) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := next.Verify(); err != nil {
-		return err
-	}
-	cur := s.Snapshot()
-	if next.ClusterID != cur.ClusterID {
-		return errors.New("cluster id mismatch")
-	}
-	if next.WriterEpoch < cur.WriterEpoch || (next.WriterEpoch == cur.WriterEpoch && (next.Revision < cur.Revision || (next.Revision == cur.Revision && next.Checksum != cur.Checksum))) {
-		return ErrRevisionConflict
-	}
-	if next.Checksum == cur.Checksum {
-		return nil
-	}
-	return s.install(next)
-}
-
 func (s *RuleStore) install(next RuleSet) error {
 	if err := writeJSONFile(s.path, next); err != nil {
 		return fmt.Errorf("save rules: %w", err)
 	}
-	s.rw.Lock()
+	// Decode into a fresh value: fields omitted from the JSON, such as an
+	// emptied alias list, must not keep their previous contents.
 	b, _ := json.Marshal(next)
-	_ = json.Unmarshal(b, &s.cur)
+	var cur RuleSet
+	_ = json.Unmarshal(b, &cur)
+	s.rw.Lock()
+	s.cur = cur
 	s.rw.Unlock()
 	return nil
 }
 
+// Reload re-reads a standalone rules file edited while the process ran.
 func (s *RuleStore) Reload() error {
 	if s.clustered {
 		return errors.New("cluster rules must be changed through the management API")
@@ -235,11 +290,11 @@ func (s *RuleStore) Reload() error {
 	if err != nil {
 		return err
 	}
-	var next RuleSet
-	if err := json.Unmarshal(b, &next); err != nil {
+	next, err := ParseRuleSet(b)
+	if err != nil {
 		return err
 	}
-	return s.Install(next)
+	return s.Restore(next)
 }
 
 func writeJSONFile(path string, value any) error {
@@ -277,36 +332,23 @@ func writeJSONFile(path string, value any) error {
 	return nil
 }
 
-// WithWriter constructs a publication of content's rules and accounts under
-// an explicitly authorized writer.
-func WithWriter(previous RuleSet, epoch int64, writer string, content RuleSet) RuleSet {
-	rev := previous.Revision + 1
-	if previous.WriterEpoch != epoch {
-		rev = 1
-	}
-	s := NewRuleSet(previous.ClusterID, rev, content.Rules, content.Access)
-	s.SchemaVersion = 2
-	s.WriterEpoch = epoch
-	s.WriterID = writer
-	s.ParentChecksum = previous.Checksum
-	s.Checksum = s.digest()
-	return s
-}
-
-// Restore replaces the materialized view from the durable replication journal.
-// Callers must authorize pairing/recovery before invoking it; it is not an API
-// for arbitrary incoming snapshots.
+// Restore installs shared state that did not originate from a local write,
+// such as state merged from the peer. A change in content advances the
+// local revision.
 func (s *RuleStore) Restore(next RuleSet) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := next.Verify(); err != nil {
-		return err
-	}
-	if next.ClusterID != s.Snapshot().ClusterID {
+	cur := s.Snapshot()
+	if next.ClusterID != cur.ClusterID {
 		return errors.New("cluster id mismatch")
 	}
-	if next.Checksum == s.Snapshot().Checksum {
+	next = NewRuleSet(next.ClusterID, cur.Revision, next.Rules, next.Aliases, next.Access)
+	if next.Checksum == cur.Checksum {
 		return nil
+	}
+	next.Revision = cur.Revision + 1
+	if err := next.Verify(); err != nil {
+		return err
 	}
 	return s.install(next)
 }

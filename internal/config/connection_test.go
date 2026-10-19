@@ -11,7 +11,7 @@ import (
 
 func testConnection() ClusterConnection {
 	return ClusterConnection{NodeID: "a", Cluster: &ClusterConfig{
-		ID: "dmz", PeerID: "b", InitialWriter: "a", PeerPort: 9091,
+		ID: "dmz", PeerID: "b", Mode: ModeFailover, Primary: "a", PeerPort: 9091,
 		PeerToken: strings.Repeat("test-only-secret", 3), Address: "192.0.2.10", PeerAddress: "192.0.2.11",
 		RouterURL: "https://router.example/ubus", Username: "test", Password: "test-only-password",
 		Redirects: []string{"dmz"}, PollInterval: 2, FailoverAfter: 10,
@@ -49,8 +49,6 @@ func TestConnectionStagingPreservesRuntimeAndOtherWrites(t *testing.T) {
 	_, err = s.Update(func(c *Config) error {
 		c.Auth.Username = "new-admin"
 		c.Logging.Level = "debug"
-		port := 4000
-		c.Node.RuleOverrides["web"] = RuleOverride{TargetPort: &port}
 		return nil
 	})
 	if err != nil {
@@ -69,7 +67,7 @@ func TestConnectionStagingPreservesRuntimeAndOtherWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := reopened.Get()
-	if !reflect.DeepEqual(got.Cluster, testConnection().Cluster) || got.Node.ID != "a" || got.Auth.Username != "new-admin" || got.Logging.Level != "debug" || *got.Node.RuleOverrides["web"].TargetPort != 4000 {
+	if !reflect.DeepEqual(got.Cluster, testConnection().Cluster) || got.Node.ID != "a" || got.Auth.Username != "new-admin" || got.Logging.Level != "debug" {
 		t.Fatal("later config writes lost pending connection or local settings")
 	}
 	if got.Forward[0].TargetPort != 5000 || reopened.Rules().Snapshot().ClusterID != "dmz" {
@@ -105,7 +103,8 @@ func TestConnectionValidationAndIdentityProtection(t *testing.T) {
 		func(c *ClusterConnection) { c.NodeID = "changed" },
 		func(c *ClusterConnection) { c.Cluster.ID = "other" },
 		func(c *ClusterConnection) { c.Cluster.PeerID = "other" },
-		func(c *ClusterConnection) { c.Cluster.InitialWriter = "b" },
+		func(c *ClusterConnection) { c.Cluster.Primary = "c" },
+		func(c *ClusterConnection) { c.Cluster.Mode = "both" },
 		func(c *ClusterConnection) { c.Cluster.PeerPort = 70000 },
 		func(c *ClusterConnection) { c.Cluster.PeerToken = "short" },
 	} {
@@ -149,18 +148,26 @@ func TestCancelPendingConnectionAndFailedSave(t *testing.T) {
 	}
 }
 
-func TestStandaloneAdoptionRejectsExistingCheckpointAndCluster(t *testing.T) {
+func TestActiveModeNeedsNoRouter(t *testing.T) {
+	s, _, err := Open(filepath.Join(t.TempDir(), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := testConnection()
+	c.Cluster.Mode, c.Cluster.Primary = ModeActive, ""
+	c.Cluster.RouterURL, c.Cluster.Username, c.Cluster.Password, c.Cluster.Redirects = "", "", "", nil
+	if err := s.UpdateClusterConnection(func(saved *ClusterConnection) error { *saved = c; return nil }); err != nil {
+		t.Fatalf("active mode required router settings: %v", err)
+	}
+	c.Cluster.Mode = ModeFailover
+	if err := s.UpdateClusterConnection(func(saved *ClusterConnection) error { *saved = c; return nil }); err == nil {
+		t.Fatal("failover mode accepted without a router")
+	}
+}
+
+func TestClusterRulesAreNotRelabelled(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rules.json")
-	if err := writeJSONFile(path, NewRuleSet("", 1, nil, nil)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path+".ha.json", []byte("existing"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := openRules(path, nil, "dmz"); err == nil {
-		t.Fatal("adopted rules over an existing checkpoint")
-	}
-	if err := writeJSONFile(path, NewRuleSet("old-cluster", 1, nil, nil)); err != nil {
+	if err := writeJSONFile(path, NewRuleSet("old-cluster", 1, nil, nil, nil)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openRules(path, nil, "new-cluster"); err == nil {

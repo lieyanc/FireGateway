@@ -37,42 +37,28 @@ type account struct {
 	Username string `json:"username"`
 }
 
-// setup creates an administrator with the setup token. Replicated setups
-// arrive with the actor the originating node derived from the token.
+// setup creates an administrator with the setup token. In a cluster the
+// account reaches the peer with the next merge.
 func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 	var b credentials
 	if !decode(w, r, &b, 4<<10) {
 		return
 	}
-	p := auth.FromContext(r.Context())
-	replicated := p != nil && p.Method == auth.Peer
-	var actor string
-	if replicated {
-		actor = p.UserID
-	} else {
-		var err error
-		if actor, err = s.Auth.CheckSetupToken(b.SetupToken); err != nil {
-			failErr(w, err)
-			return
-		}
+	actor, err := s.Auth.CheckSetupToken(b.SetupToken)
+	if err != nil {
+		failErr(w, err)
+		return
 	}
-	setup := s.Auth.Setup
-	if s.Cluster != nil && !replicated {
-		// Only an unpaired cluster node gets here; see withClusterWrites.
-		setup = s.Auth.SetupLocal
-	}
-	u, err := setup(actor, b.Username, b.Password)
+	u, err := s.Auth.Setup(actor, b.Username, b.Password)
 	if err != nil {
 		failErr(w, err)
 		return
 	}
 	slog.Info("admin account set up", "username", u.Username, "recovery", actor == auth.ActorRecovery, "client", auth.ClientIP(r))
-	if !replicated {
-		s.Auth.EndRecovery()
-		if err := s.Auth.SetSession(w, r, u.ID); err != nil {
-			failErr(w, err)
-			return
-		}
+	s.Auth.EndRecovery()
+	if err := s.Auth.SetSession(w, r, u.ID); err != nil {
+		failErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, account{u.ID, u.Username})
 }
@@ -118,11 +104,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slog.Info("credentials changed", "username", u.Username, "client", auth.ClientIP(r))
-	if p.Method != auth.Peer {
-		if err := s.Auth.SetSession(w, r, u.ID); err != nil {
-			failErr(w, err)
-			return
-		}
+	if err := s.Auth.SetSession(w, r, u.ID); err != nil {
+		failErr(w, err)
+		return
 	}
 	writeJSON(w, http.StatusOK, account{u.ID, u.Username})
 }

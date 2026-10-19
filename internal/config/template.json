@@ -27,7 +27,6 @@
   "dataDir": "./data",
   "rulesFile": "rules.json",
   "node": {
-    "id": "",
-    "ruleOverrides": {}
+    "id": ""
   }
 }

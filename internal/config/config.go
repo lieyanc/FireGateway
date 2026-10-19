@@ -22,14 +22,15 @@ import (
 var template []byte
 
 type Config struct {
-	API       APIConfig      `json:"api"`
-	Auth      AuthConfig     `json:"auth"`
-	Logging   LogConfig      `json:"logging"`
-	Update    UpdateConfig   `json:"update"`
-	DataDir   string         `json:"dataDir"`
-	Forward   []Rule         `json:"forward,omitempty"` // legacy import and in-memory compatibility view
-	// Access is the in-memory view of the replicated accounts; nil until the
-	// node-local admin below has been migrated into the shared state.
+	API     APIConfig    `json:"api"`
+	Auth    AuthConfig   `json:"auth"`
+	Logging LogConfig    `json:"logging"`
+	Update  UpdateConfig `json:"update"`
+	DataDir string       `json:"dataDir"`
+	Forward []Rule       `json:"forward,omitempty"` // legacy import and in-memory compatibility view
+	// Aliases and Access are in-memory views of the shared state; Access is
+	// nil until the node-local admin below has been migrated into it.
+	Aliases   []Alias        `json:"-"`
 	Access    *Access        `json:"-"`
 	RulesFile string         `json:"rulesFile"`
 	Node      NodeConfig     `json:"node"`
@@ -143,10 +144,8 @@ func (c *Config) applyDefaults() {
 	if c.RulesFile == "" {
 		c.RulesFile = "rules.json"
 	}
-	if c.Node.RuleOverrides == nil {
-		c.Node.RuleOverrides = map[RuleID]RuleOverride{}
-	}
 	if c.Cluster != nil {
+		c.Cluster.upgrade()
 		if c.Cluster.PollInterval == 0 {
 			c.Cluster.PollInterval = 2
 		}
@@ -173,7 +172,18 @@ func (c *Config) Clone() *Config {
 		panic(err)
 	}
 	out.Access = c.Access.Clone()
+	out.Aliases = cloneAliases(c.Aliases)
 	return &out
+}
+
+func cloneAliases(in []Alias) []Alias {
+	if in == nil {
+		return nil
+	}
+	b, _ := json.Marshal(in)
+	var out []Alias
+	_ = json.Unmarshal(b, &out)
+	return out
 }
 
 // Rule returns the index of the rule with the given id, or -1.
@@ -258,9 +268,14 @@ func Open(path string) (*Store, OpenState, error) {
 		if err != nil {
 			return nil, Loaded, err
 		}
-		var fields map[string]json.RawMessage
+		var fields struct {
+			Forward json.RawMessage            `json:"forward"`
+			Cluster map[string]json.RawMessage `json:"cluster"`
+		}
 		_ = json.Unmarshal(data, &fields)
-		if _, legacy := fields["forward"]; incomplete || legacy {
+		_, writer := fields.Cluster["initialWriter"]
+		_, mode := fields.Cluster["mode"]
+		if incomplete || fields.Forward != nil || writer || fields.Cluster != nil && !mode {
 			state = Completed
 		}
 	}
@@ -285,7 +300,7 @@ func Open(path string) (*Store, OpenState, error) {
 	if err != nil {
 		return nil, Loaded, fmt.Errorf("open rules: %w", err)
 	}
-	s.cur.Forward, s.cur.Access = nil, nil
+	s.cur.Forward, s.cur.Aliases, s.cur.Access = nil, nil, nil
 	if state != Loaded {
 		if err := s.write(s.cur); err != nil {
 			return nil, Loaded, err
@@ -305,7 +320,7 @@ func (s *Store) Get() *Config {
 	s.rw.RUnlock()
 	if s.rules != nil {
 		snap := s.rules.Snapshot()
-		out.Forward, out.Access = snap.Rules, snap.Access
+		out.Forward, out.Aliases, out.Access = snap.Rules, snap.Aliases, snap.Access
 	}
 	return &out
 }
@@ -329,7 +344,7 @@ func (s *Store) Update(fn func(c *Config) error) (*Config, error) {
 	defer s.mu.Unlock()
 	previous := s.rules.Snapshot()
 	before := s.Get().Clone()
-	before.Forward, before.Access = previous.Rules, previous.Access
+	before.Forward, before.Aliases, before.Access = previous.Rules, previous.Aliases, previous.Access
 	next := before.Clone()
 	if err := fn(next); err != nil {
 		return nil, err
@@ -341,16 +356,17 @@ func (s *Store) Update(fn func(c *Config) error) (*Config, error) {
 	if next.RulesFile != before.RulesFile || !reflect.DeepEqual(next.Cluster, before.Cluster) || next.Node.ID != before.Node.ID {
 		return nil, &FieldError{"node.id", "use cluster connection settings for node identity and cluster changes; a restart is required"}
 	}
-	changedRules := !reflect.DeepEqual(before.Forward, next.Forward) || !reflect.DeepEqual(before.Access, next.Access)
-	rules, access := next.Forward, next.Access
+	changedRules := !reflect.DeepEqual(before.Forward, next.Forward) || !reflect.DeepEqual(before.Aliases, next.Aliases) || !reflect.DeepEqual(before.Access, next.Access)
+	rules, aliases, access := next.Forward, next.Aliases, next.Access
 	before.Forward, next.Forward = nil, nil
+	before.Aliases, next.Aliases = nil, nil
 	before.Access, next.Access = nil, nil
 	changedLocal := !reflect.DeepEqual(before, next)
 	if changedRules && changedLocal {
 		return nil, errors.New("update node settings and shared rules separately")
 	}
 	if changedRules {
-		if _, err := s.rules.Update(previous, rules, access); err != nil {
+		if _, err := s.rules.Update(previous, rules, aliases, access); err != nil {
 			return nil, err
 		}
 	}
@@ -392,7 +408,7 @@ func (s *Store) Reload() (old, cur *Config, err error) {
 			return nil, nil, err
 		}
 	}
-	next.Forward, next.Access = nil, nil
+	next.Forward, next.Aliases, next.Access = nil, nil, nil
 	s.rw.Lock()
 	s.cur = next
 	s.rw.Unlock()
@@ -406,7 +422,7 @@ func (s *Store) write(c *Config) error {
 		out.Node.ID = s.connection.NodeID
 		out.Cluster = s.connection.Cluster
 	}
-	out.Forward, out.Access = nil, nil
+	out.Forward, out.Aliases, out.Access = nil, nil, nil
 	if err := out.ValidateNode(); err != nil {
 		return err
 	}

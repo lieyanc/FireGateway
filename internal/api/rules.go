@@ -23,6 +23,7 @@ type runtimeView struct {
 	metrics.Counters
 	State     string          `json:"state"`
 	Error     string          `json:"error,omitempty"`
+	Node      string          `json:"node,omitempty"`
 	Listeners int             `json:"listeners"`
 	Failures  []proxy.Failure `json:"failures,omitempty"`
 	StartedAt *time.Time      `json:"startedAt,omitempty"`
@@ -43,6 +44,7 @@ func (s *Server) view(r config.Rule) ruleView {
 		Counters:  metrics.CountersOf(rt.Snapshot, up, down),
 		State:     rt.State,
 		Error:     rt.Error,
+		Node:      rt.Node,
 		Listeners: rt.Listeners,
 		Failures:  rt.Failures,
 	}}

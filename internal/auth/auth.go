@@ -33,10 +33,9 @@ const (
 	tokenPrefix = "fgw_"
 )
 
-// Reserved actors of replicated mutations. Real users never start with '@'.
+// Reserved actors: callers that are not users. Real users never start with '@'.
 const (
 	ActorLegacy   = "@legacy"   // the unmigrated node-local administrator
-	ActorSystem   = "@system"   // internal maintenance such as migration
 	ActorSetup    = "@setup"    // a verified first-time setup token
 	ActorRecovery = "@recovery" // a verified setup token in recovery mode
 )
@@ -68,7 +67,6 @@ const (
 	None Method = iota
 	Cookie
 	Bearer
-	Peer // replayed from the originating node of a cluster write
 )
 
 // Principal is an authenticated caller.
@@ -214,38 +212,6 @@ func (s *Service) Setup(actor, username, pass string) (config.User, error) {
 	return out, err
 }
 
-// SetupLocal creates the node-local administrator of a cluster node that is
-// not paired yet, so the shared accounts cannot be written. The cluster
-// migrates it into the shared accounts once the nodes are paired.
-func (s *Service) SetupLocal(actor, username, pass string) (config.User, error) {
-	if s.store.Access() != nil {
-		return s.Setup(actor, username, pass)
-	}
-	if actor != ActorSetup && actor != ActorRecovery {
-		return config.User{}, ErrBadSetupToken
-	}
-	if err := config.ValidateUsername(username); err != nil {
-		return config.User{}, err
-	}
-	if err := validatePassword("password", pass); err != nil {
-		return config.User{}, err
-	}
-	hash, err := hashPassword(pass)
-	if err != nil {
-		return config.User{}, err
-	}
-	_, err = s.store.Update(func(c *config.Config) error {
-		if actor == ActorSetup && c.Auth.Username != "" && c.Auth.PasswordHash != "" {
-			return ErrInitialized
-		}
-		c.Auth.Username, c.Auth.PasswordHash = username, hash
-		// A new secret signs out sessions of a replaced administrator.
-		c.Auth.SessionSecret = randomString(32)
-		return nil
-	})
-	return config.User{ID: ActorLegacy, Username: username, Role: config.RoleAdmin}, err
-}
-
 // Login checks credentials, throttling per client IP.
 func (s *Service) Login(username, pass, ip string) (*Principal, error) {
 	if !s.Initialized() {
@@ -282,32 +248,6 @@ func principal(u *config.User) *Principal {
 
 func legacyPrincipal(l config.AuthConfig) *Principal {
 	return &Principal{UserID: ActorLegacy, Username: l.Username, Role: config.RoleAdmin}
-}
-
-// PrincipalFor rebuilds the caller of a replicated mutation from its actor.
-func (s *Service) PrincipalFor(actor string) (*Principal, error) {
-	a := s.store.Access()
-	switch actor {
-	case ActorSystem:
-		return &Principal{UserID: actor, Username: "system", Role: config.RoleAdmin, Method: Peer}, nil
-	case ActorSetup, ActorRecovery:
-		return &Principal{UserID: actor, Method: Peer}, nil
-	case ActorLegacy:
-		if a == nil {
-			return &Principal{UserID: actor, Username: "admin", Role: config.RoleAdmin, Method: Peer}, nil
-		}
-		return nil, ErrSignedOut
-	}
-	if a == nil {
-		return nil, ErrSignedOut
-	}
-	u := a.User(actor)
-	if u == nil || u.Disabled {
-		return nil, ErrSignedOut
-	}
-	p := principal(u)
-	p.Method = Peer
-	return p, nil
 }
 
 // ChangePassword verifies the caller's current password and sets new

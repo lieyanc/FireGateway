@@ -125,7 +125,7 @@ func (c *Client) read(ctx context.Context, session string) (Ingress, int, error)
 		return in, 0, errors.New("no managed redirects")
 	}
 	b, _ := json.Marshal(in.Values)
-	in.Fingerprint = digest(b)
+	in.Fingerprint = digestOf(b)
 	return in, 0, nil
 }
 
@@ -238,7 +238,7 @@ func (c *Client) Switch(ctx context.Context, expected Ingress, address string) e
 		desired[name]["dest_ip"] = address
 	}
 	b, _ := json.Marshal(desired)
-	if actual.Fingerprint != digest(b) {
+	if actual.Fingerprint != digestOf(b) {
 		return fmt.Errorf("%w: read back does not match; native rollback remains pending", ErrSwitchUncertain)
 	}
 	if _, err = c.rpc(ctx, session, "uci", "confirm", map[string]any{}, nil); err != nil {

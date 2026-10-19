@@ -4,11 +4,12 @@ Lightweight TCP/UDP port forwarding manager written in Go, with a built-in web U
 
 > The original Node.js implementation lives in [lieyanc/FireProxy](https://github.com/lieyanc/FireProxy) (also the `legacy` branch). Its `config.json` is accepted; inline forwarding rules migrate into a separate versioned rules file on first start.
 
-OpenWrt DMZ failover and per-node local IP/service overrides are described in [the deployment guide](docs/ha-openwrt.md). Gateways replicate rules directly with durable peer acknowledgments. OpenWrt uses its existing UCI API to switch selected DNAT destinations; no custom router plugin or etcd service is required.
+Two gateways can form a cluster, described in [the deployment guide](docs/ha-openwrt.md). Both nodes accept configuration changes and merge them with each other, so either one can be edited and act as an entry point. Traffic runs in failover mode, where OpenWrt's existing UCI API switches selected DNAT destinations to the node that forwards, or in active mode, where both nodes forward. No custom router plugin or etcd service is required.
 
 ## Features
 
 - **Forwarding**: TCP and UDP, single ports or one-to-one port ranges, IPv4/IPv6. TCP uses `splice(2)` on Linux (zero-copy) with half-close propagation; UDP keeps one upstream socket per client with idle reaping, and on Linux moves queued datagrams in batches (`recvmmsg`/`sendmmsg`), which suits WireGuard and game traffic.
+- **Aliases**: name addresses once, like a hosts file, and use the names in rules. An alias can stand for a different address on each cluster node; `self` is always the node's own address.
 - **DNS cache**: hostname targets are resolved in the background and re-resolved every minute, so new connections never wait for DNS. If a lookup fails, the last good addresses stay in use. The cache can be inspected and refreshed from the UI (Settings → DNS).
 - **Hot changes**: create, edit, enable/disable and delete rules at runtime. Changing only the target, ACL, limits or name keeps listeners and live connections; changing listen address/ports re-binds just that rule.
 - **Access control & limits** per rule: IP/CIDR allow- or deny-list, max concurrent connections (total and per source IP), bandwidth limit per direction.
@@ -74,7 +75,7 @@ Self-update and the UI's restart button replace the process in place (same PID),
 
 ## Configuration
 
-Node settings and credentials are saved atomically to `config.json`; forwarding rules are saved separately to `rulesFile` (default `rules.json`, relative to the config directory). Both use mode `0600`. Use the UI/API to edit versioned rules. Router connection settings and node IDs are configured on disk and require restart; local address overrides are editable in Settings → Cluster. See `config.example.json` for legacy import compatibility.
+Node settings and credentials are saved atomically to `config.json`; forwarding rules, aliases and accounts are saved separately to `rulesFile` (default `rules.json`, relative to the config directory). Both use mode `0600`. Use the UI/API to edit rules and aliases. Cluster connection settings and node IDs are edited in Settings → Cluster and require a restart. See `config.example.json` for legacy import compatibility.
 
 The complete default configuration is a JSON template compiled into the binary ([`internal/config/template.json`](internal/config/template.json)). On start, a missing config file is created from it, and fields missing from an existing file (including new ones added by an update) are filled in from it and saved. Legacy inline `forward` is migrated out of the node file into the rules snapshot.
 
@@ -86,7 +87,7 @@ Each entry in the rules snapshot’s `rules` array (or legacy import/export `for
 | `name`, `remark` | Optional display name and note |
 | `type` | `tcp` or `udp` |
 | `status` | `active` rules are started; `inactive` rules are kept but stopped |
-| `localHost` / `targetHost` | Listen address / target host (IP or hostname) |
+| `localHost` / `targetHost` | Listen address / target host: IP, host name, alias, `self` or a cluster node ID |
 | `localPort` / `targetPort` | Single port mapping |
 | `localPortRange` / `targetPortRange` | `[start, end]`, same length; maps ports one-to-one (max 1024 ports) |
 | `acl` | `{"mode": "allow" \| "deny", "cidrs": ["10.0.0.0/8", "203.0.113.7"]}` |

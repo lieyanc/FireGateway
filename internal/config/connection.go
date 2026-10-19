@@ -50,8 +50,8 @@ func (s *Store) UpdateClusterConnection(fn func(*ClusterConnection) error) error
 	}
 	if old := active.Cluster; old != nil {
 		cc := next.Cluster
-		if cc == nil || next.Node.ID != active.Node.ID || cc.ID != old.ID || cc.PeerID != old.PeerID || cc.InitialWriter != old.InitialWriter {
-			return &FieldError{"cluster", "an active cluster cannot be disabled or assigned different node identities or initial writer through connection settings"}
+		if cc == nil || next.Node.ID != active.Node.ID || cc.ID != old.ID || cc.PeerID != old.PeerID {
+			return &FieldError{"cluster", "an active cluster cannot be disabled or assigned different node identities through connection settings"}
 		}
 	}
 	// Persist the complete local config atomically, without routing through
