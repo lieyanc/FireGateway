@@ -170,12 +170,21 @@ func splitKey(key string) (kind, id string) {
 	return kind, id
 }
 
-// entriesOf breaks shared state into the values of its entries by key.
-func entriesOf(s config.RuleSet) map[string]json.RawMessage {
-	out := map[string]json.RawMessage{}
+type entryItem struct {
+	key   string
+	value json.RawMessage
+}
+
+// orderedEntriesOf breaks shared state into entries in declaration order
+// alongside a key lookup map so bulk commits assign versions deterministically.
+func orderedEntriesOf(s config.RuleSet) ([]entryItem, map[string]json.RawMessage) {
+	var ordered []entryItem
+	byKey := map[string]json.RawMessage{}
 	put := func(kind, id string, v any) {
 		b, _ := json.Marshal(v)
-		out[kind+"/"+id] = b
+		key := kind + "/" + id
+		ordered = append(ordered, entryItem{key: key, value: b})
+		byKey[key] = b
 	}
 	for _, r := range s.Rules {
 		put(kindRule, string(r.ID), r)
@@ -185,7 +194,8 @@ func entriesOf(s config.RuleSet) map[string]json.RawMessage {
 	}
 	if a := s.Access; a != nil {
 		b, _ := json.Marshal(a.SessionSecret)
-		out[keySessionSecret] = b
+		ordered = append(ordered, entryItem{key: keySessionSecret, value: b})
+		byKey[keySessionSecret] = b
 		for _, u := range a.Users {
 			put(kindUser, u.ID, u)
 		}
@@ -196,7 +206,13 @@ func entriesOf(s config.RuleSet) map[string]json.RawMessage {
 			put(kindToken, t.ID, t)
 		}
 	}
-	return out
+	return ordered, byKey
+}
+
+// entriesOf breaks shared state into the values of its entries by key.
+func entriesOf(s config.RuleSet) map[string]json.RawMessage {
+	_, byKey := orderedEntriesOf(s)
+	return byKey
 }
 
 func (l *Ledger) state() ledgerDisk {
@@ -303,31 +319,32 @@ func (l *Ledger) Commit(previous, next config.RuleSet) (config.RuleSet, error) {
 	l.op.Lock()
 	defer l.op.Unlock()
 	d := l.state()
-	before, after := entriesOf(previous), entriesOf(next)
+	beforeOrdered, before := orderedEntriesOf(previous)
+	afterOrdered, after := orderedEntriesOf(next)
 	now := l.now()
 	changed := false
-	for key, v := range after {
-		if old, ok := before[key]; ok && string(old) == string(v) {
+	for _, item := range afterOrdered {
+		if old, ok := before[item.key]; ok && string(old) == string(item.value) {
 			continue
 		}
 		ver := d.tick(now)
 		// An id re-used after a deletion keeps its birth: it names the same
 		// item, so a node that missed the deletion takes the new value.
-		e, ok := d.Entries[key]
+		e, ok := d.Entries[item.key]
 		if !ok {
 			e.Born = ver
 		}
-		e.Ver, e.Deleted, e.Value = ver, false, v
-		d.Entries[key] = e
+		e.Ver, e.Deleted, e.Value = ver, false, item.value
+		d.Entries[item.key] = e
 		changed = true
 	}
-	for key := range before {
-		if _, ok := after[key]; ok {
+	for _, item := range beforeOrdered {
+		if _, ok := after[item.key]; ok {
 			continue
 		}
-		if e, ok := d.Entries[key]; ok && !e.Deleted {
+		if e, ok := d.Entries[item.key]; ok && !e.Deleted {
 			e.Ver, e.Deleted = d.tick(now), true
-			d.Entries[key] = e
+			d.Entries[item.key] = e
 			changed = true
 		}
 	}
