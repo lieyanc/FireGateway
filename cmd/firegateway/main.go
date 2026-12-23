@@ -18,6 +18,7 @@ import (
 	"github.com/lieyanc/FireGateway/internal/config"
 	"github.com/lieyanc/FireGateway/internal/events"
 	"github.com/lieyanc/FireGateway/internal/gateway"
+	"github.com/lieyanc/FireGateway/internal/gost"
 	"github.com/lieyanc/FireGateway/internal/ha"
 	"github.com/lieyanc/FireGateway/internal/logx"
 	"github.com/lieyanc/FireGateway/internal/metrics"
@@ -76,6 +77,15 @@ func main() {
 	// Tenants already over quota stay down from the start.
 	mgr.SetSuspended(usage.Over())
 	mgr.Start()
+	gostMgr, err := gost.NewManager(cfg.DataDir, gostConflictAdapter{store: store}, func() (string, string) {
+		u := store.Get().Update
+		return u.Source, u.ProxyBaseURL
+	})
+	if err != nil {
+		slog.Error("failed to initialize GOST ingress manager", "err", err)
+	} else {
+		gostMgr.StartBackground(ctx)
+	}
 	var cluster *ha.Controller
 	clusterDone := make(chan struct{})
 	if cfg.Cluster != nil {
@@ -135,6 +145,9 @@ func main() {
 			if srv != nil {
 				srv.Close()
 			}
+			if gostMgr != nil {
+				gostMgr.Shutdown()
+			}
 			mgr.Stop()
 			if err := sampler.Save(); err != nil {
 				slog.Warn("failed to save metrics history", "err", err)
@@ -170,7 +183,7 @@ func main() {
 
 	if cfg.API.Enabled {
 		srv, err = api.Start(api.Deps{
-			Store: store, Manager: mgr, Cluster: cluster, Sampler: sampler, Broker: broker, Auth: authSvc, Quota: usage, Updater: upd,
+			Store: store, Manager: mgr, Gost: gostMgr, Cluster: cluster, Sampler: sampler, Broker: broker, Auth: authSvc, Quota: usage, Updater: upd,
 			Started: start, Web: web.FS(),
 			Restart: func() error {
 				err := updater.Restart(beforeExec)
@@ -223,4 +236,20 @@ func main() {
 			return
 		}
 	}
+}
+
+type gostConflictAdapter struct {
+	store *config.Store
+}
+
+func (a gostConflictAdapter) Rules() []config.Rule {
+	return a.store.Get().Forward
+}
+
+func (a gostConflictAdapter) APIPort() int {
+	c := a.store.Get()
+	if !c.API.Enabled {
+		return 0
+	}
+	return c.API.Port
 }

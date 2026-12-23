@@ -401,3 +401,24 @@ type UpdateStatus = {
 ```
 
 Applying restarts the process; live connections are dropped. By default the updater enters `waiting` and waits up to 10 minutes for active connections to drain, then enters `applying`. Send `{"force":true}` to skip or interrupt that wait for either channel; the downloaded binary must already be verified. An empty body or `{"force":false}` preserves the default behavior (a duplicate non-forced apply during `waiting` returns `409`). Force applies to the current update only and does not change automatic update settings. After a restart the UI should detect `currentVersion` changed and reload the page.
+
+## GOST Home Ingress
+
+Administrator-only endpoints managing a supervised GOST v3 ingress (`relay+mtls` / `relay+tls`, optional `http+tls` with `probeResist: code:404`) with mandatory TLS and a fail-closed private LAN egress whitelist (`bypasses`). All GOST state, generated `gost.yaml`, and private keys are persisted atomically under `<dataDir>/gost/` with mode `0600`.
+
+| Method & path | Body | Response |
+|---|---|---|
+| `GET /api/gost/status` | – | `GostStatus` (process state, detected GOST v3 binary, certificate expiry/SHA-256 fingerprint, loopback API stats, last error) |
+| `GET /api/gost/config` | – | `{config: GostConfig, detected: {cidrs, dnsServers, domains}}` |
+| `PUT /api/gost/config` | `Partial<GostConfig>` | `{config, status}`. Validates TLS-only modes, non-empty private LAN CIDRs, and port conflicts; reloads smoothly with rollback on failure |
+| `POST /api/gost/service/{action}` | – | `GostStatus`; `action` is `start`, `stop`, `restart`, or `reload` |
+| `POST /api/gost/binary/install` | – | `{binary, status}` — downloads latest official `go-gost/gost` v3 release, verifies SHA-256 against `checksums.txt`, and installs into `<dataDir>/gost/bin/gost` |
+| `POST /api/gost/cert/self-signed` | `{commonName?, hosts?, validityDays?}` | `{certificate, status}` — generates ECDSA P-256 self-signed cert and SHA-256 fingerprint |
+| `POST /api/gost/cert/import` | `{certPem, keyPem}` | `{certificate, status}` — validates and imports PEM certificate chain and private key |
+| `GET /api/gost/credentials` | – | `{items: GostCredential[]}` (passwords redacted) |
+| `POST /api/gost/credentials` | `{username?, password?, enabled?, remark?}` | `201 {item, password}` — blank fields auto-generate strong random credentials |
+| `PUT /api/gost/credentials/{id}` | `{enabled?, remark?}` | `GostCredential` |
+| `POST /api/gost/credentials/{id}/rotate` | `{password?}` | `{item, password}` — rotates password and reloads GOST |
+| `DELETE /api/gost/credentials/{id}` | – | `204` — revokes credential and reloads GOST |
+| `POST /api/gost/credentials/{id}/export` | `{server?, port?, httpPort?, sni?, skipCertVerify?, pinFingerprint?}` | `GostFireXExport` — single-node Mihomo `gost-relay` YAML (no `name` or `forward`), optional `http+tls` form/YAML, and FireX LAN routing suggestions |
+| `GET /api/gost/logs?limit={n}` | – | `{items: GostLogLine[]}` — recent sanitized GOST logs |

@@ -18,6 +18,7 @@ import (
 	"github.com/lieyanc/FireGateway/internal/config"
 	"github.com/lieyanc/FireGateway/internal/events"
 	"github.com/lieyanc/FireGateway/internal/gateway"
+	"github.com/lieyanc/FireGateway/internal/gost"
 	"github.com/lieyanc/FireGateway/internal/ha"
 	"github.com/lieyanc/FireGateway/internal/metrics"
 	"github.com/lieyanc/FireGateway/internal/quota"
@@ -28,6 +29,7 @@ type Deps struct {
 	Cluster *ha.Controller
 	Store   *config.Store
 	Manager *gateway.Manager
+	Gost    *gost.Manager
 	Sampler *metrics.Sampler
 	Broker  *events.Broker
 	Auth    *auth.Service
@@ -142,6 +144,21 @@ func (s *Server) routes() http.Handler {
 	a("GET /api/users/{id}", s.getUser)
 	a("GET /api/tenants", s.listTenants)
 	a("GET /api/tenants/{id}", s.getTenant)
+
+	a("GET /api/gost/status", s.gostStatus)
+	a("GET /api/gost/config", s.gostGetConfig)
+	a("PUT /api/gost/config", s.gostPutConfig)
+	a("POST /api/gost/service/{action}", s.gostServiceAction)
+	a("POST /api/gost/binary/install", s.gostInstallBinary)
+	a("POST /api/gost/cert/self-signed", s.gostGenerateCert)
+	a("POST /api/gost/cert/import", s.gostImportCert)
+	a("GET /api/gost/credentials", s.gostListCredentials)
+	a("POST /api/gost/credentials", s.gostCreateCredential)
+	a("PUT /api/gost/credentials/{id}", s.gostUpdateCredential)
+	a("POST /api/gost/credentials/{id}/rotate", s.gostRotateCredential)
+	a("DELETE /api/gost/credentials/{id}", s.gostDeleteCredential)
+	a("POST /api/gost/credentials/{id}/export", s.gostExportCredential)
+	a("GET /api/gost/logs", s.gostLogs)
 
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "endpoint "+r.Method+" "+r.URL.Path+" not found")
@@ -357,8 +374,12 @@ func failErr(w http.ResponseWriter, err error) {
 	case errors.As(err, &rl):
 		w.Header().Set("Retry-After", strconv.Itoa(int(rl.RetryAfter.Seconds())+1))
 		fail(w, http.StatusTooManyRequests, "rate_limited", rl.Error())
-	case errors.Is(err, gateway.ErrNotFound), errors.Is(err, gateway.ErrAliasNotFound), errors.Is(err, auth.ErrNotFound):
+	case errors.Is(err, gateway.ErrNotFound), errors.Is(err, gateway.ErrAliasNotFound), errors.Is(err, auth.ErrNotFound), errors.Is(err, gost.ErrNotFound):
 		fail(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, gost.ErrConflict):
+		fail(w, http.StatusConflict, "conflict", err.Error())
+	case errors.Is(err, gost.ErrBinaryMissing):
+		fail(w, http.StatusServiceUnavailable, "unavailable", err.Error())
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		fail(w, http.StatusUnauthorized, "unauthorized", err.Error())
 	case errors.Is(err, auth.ErrBadSetupToken):
