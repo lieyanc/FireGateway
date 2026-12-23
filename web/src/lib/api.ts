@@ -15,6 +15,18 @@ import type {
   Connection,
   DnsCache,
   DnsEntry,
+  GostBinaryInfo,
+  GostCertInfo,
+  GostConfig,
+  GostConfigPatch,
+  GostCredential,
+  GostCredentialInput,
+  GostCredentialSecretResult,
+  GostExportOptions,
+  GostFireXExport,
+  GostLogLine,
+  GostNetworkHints,
+  GostStatus,
   ImportFormat,
   ImportMode,
   ImportPreview,
@@ -307,6 +319,53 @@ export const api = {
     apply: (force = false) =>
       post<Record<string, never>>("/api/update/apply", { force }),
     dismiss: () => post<void>("/api/update/dismiss"),
+  },
+  gost: {
+    status: () => get<GostStatus>("/api/gost/status"),
+    config: () =>
+      get<{ config: GostConfig; detected: GostNetworkHints }>(
+        "/api/gost/config"
+      ),
+    saveConfig: (patch: GostConfigPatch) =>
+      put<{ config: GostConfig; status: GostStatus }>("/api/gost/config", patch),
+    action: (action: "start" | "stop" | "restart" | "reload") =>
+      post<GostStatus>(`/api/gost/service/${action}`),
+    installBinary: () =>
+      post<{ binary: GostBinaryInfo; status: GostStatus }>(
+        "/api/gost/binary/install"
+      ),
+    generateSelfSigned: (body?: {
+      commonName?: string
+      hosts?: string[]
+      validityDays?: number
+    }) =>
+      post<{ certificate: GostCertInfo; status: GostStatus }>(
+        "/api/gost/cert/self-signed",
+        body ?? {}
+      ),
+    importCert: (body: { certPem: string; keyPem: string }) =>
+      post<{ certificate: GostCertInfo; status: GostStatus }>(
+        "/api/gost/cert/import",
+        body
+      ),
+    credentials: () => get<{ items: GostCredential[] }>("/api/gost/credentials"),
+    createCredential: (body: GostCredentialInput) =>
+      post<GostCredentialSecretResult>("/api/gost/credentials", body),
+    updateCredential: (
+      id: string,
+      body: { enabled?: boolean; remark?: string }
+    ) => put<GostCredential>(`/api/gost/credentials/${enc(id)}`, body),
+    rotateCredential: (id: string, password?: string) =>
+      post<GostCredentialSecretResult>(
+        `/api/gost/credentials/${enc(id)}/rotate`,
+        password ? { password } : {}
+      ),
+    deleteCredential: (id: string) =>
+      del<void>(`/api/gost/credentials/${enc(id)}`),
+    exportCredential: (id: string, opts: GostExportOptions = {}) =>
+      post<GostFireXExport>(`/api/gost/credentials/${enc(id)}/export`, opts),
+    logs: (limit = 200) =>
+      get<{ items: GostLogLine[] }>("/api/gost/logs", { limit }),
   },
 }
 

@@ -5,6 +5,7 @@ import {
   LayoutDashboardIcon,
   ScrollTextIcon,
   SettingsIcon,
+  ShieldCheckIcon,
   UsersRoundIcon,
   type LucideIcon,
 } from "lucide-react"
@@ -25,6 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: "/connections", label: "shell.nav.connections", icon: ActivityIcon },
   { to: "/traffic", label: "shell.nav.traffic", icon: ChartColumnIcon },
   { to: "/logs", label: "shell.nav.logs", icon: ScrollTextIcon },
+  { to: "/gost", label: "shell.nav.gost", icon: ShieldCheckIcon, admin: true },
   { to: "/access", label: "shell.nav.access", icon: UsersRoundIcon, admin: true },
   { to: "/settings", label: "shell.nav.settings", icon: SettingsIcon },
 ]

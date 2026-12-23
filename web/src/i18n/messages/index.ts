@@ -7,6 +7,7 @@ import { auth } from "@/i18n/messages/auth"
 import { common, shell } from "@/i18n/messages/common"
 import { connections } from "@/i18n/messages/connections"
 import { dashboard } from "@/i18n/messages/dashboard"
+import { gost } from "@/i18n/messages/gost"
 import { logs } from "@/i18n/messages/logs"
 import { rules } from "@/i18n/messages/rules"
 import { settings } from "@/i18n/messages/settings"
@@ -25,6 +26,7 @@ const namespaces = {
   connections,
   traffic,
   logs,
+  gost,
   settings,
 }
 

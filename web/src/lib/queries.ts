@@ -47,6 +47,10 @@ export const qk = {
   cluster: ["cluster"] as const,
   node: ["node"] as const,
   aliases: ["aliases"] as const,
+  gostStatus: ["gost", "status"] as const,
+  gostConfig: ["gost", "config"] as const,
+  gostCredentials: ["gost", "credentials"] as const,
+  gostLogs: ["gost", "logs"] as const,
 }
 
 export const authStateQuery = queryOptions({
@@ -201,5 +205,40 @@ export function useAliases(enabled = true) {
     queryFn: api.aliases.list,
     enabled,
     staleTime: 30_000,
+  })
+}
+
+export function useGostStatus(enabled = true) {
+  return useQuery({
+    queryKey: qk.gostStatus,
+    queryFn: api.gost.status,
+    enabled,
+    refetchInterval: enabled ? 5_000 : false,
+  })
+}
+
+export function useGostConfig(enabled = true) {
+  return useQuery({
+    queryKey: qk.gostConfig,
+    queryFn: api.gost.config,
+    enabled,
+    refetchOnWindowFocus: false,
+  })
+}
+
+export function useGostCredentials(enabled = true) {
+  return useQuery({
+    queryKey: qk.gostCredentials,
+    queryFn: async () => (await api.gost.credentials()).items,
+    enabled,
+  })
+}
+
+export function useGostLogs(enabled = true, limit = 300) {
+  return useQuery({
+    queryKey: qk.gostLogs,
+    queryFn: async () => (await api.gost.logs(limit)).items,
+    enabled,
+    refetchInterval: enabled ? 4_000 : false,
   })
 }

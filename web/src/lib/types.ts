@@ -524,3 +524,188 @@ export type AliasList = {
   builtin: AliasView[]
   items: AliasView[]
 }
+
+// ---- GOST Ingress ----
+
+export type GostMode = "mtls" | "tls"
+export type GostTLSMode = "self-signed" | "imported" | "external"
+export type GostTLSVersion = "VersionTLS12" | "VersionTLS13"
+export type GostRunState = "stopped" | "starting" | "running" | "error"
+
+export type GostTLSConfig = {
+  mode: GostTLSMode
+  certFile?: string
+  keyFile?: string
+  sni?: string
+  minVersion: GostTLSVersion
+}
+
+export type GostACLConfig = {
+  cidrs: string[]
+  domains: string[]
+  blockLoopback: boolean
+  bypassResolved: boolean
+}
+
+export type GostConfig = {
+  enabled: boolean
+  binaryPath?: string
+  mode: GostMode
+  listenHost: string
+  listenPort: number
+  nodelay: boolean
+  udpBufferSize: number
+  httpEnabled: boolean
+  httpListenPort: number
+  publicHost?: string
+  publicPort?: number
+  httpPublicPort?: number
+  tls: GostTLSConfig
+  acl: GostACLConfig
+}
+
+export type GostConfigPatch = Partial<Omit<GostConfig, "tls" | "acl">> & {
+  tls?: Partial<GostTLSConfig>
+  acl?: Partial<GostACLConfig>
+}
+
+export type GostNetworkHints = {
+  cidrs: string[]
+  dnsServers: string[]
+  domains: string[]
+}
+
+export type GostBinaryInfo = {
+  found: boolean
+  path?: string
+  version?: string
+  major?: number
+  validV3: boolean
+  managed: boolean
+  error?: string
+}
+
+export type GostCertInfo = {
+  available: boolean
+  mode: GostTLSMode
+  certFile?: string
+  keyFile?: string
+  subject?: string
+  issuer?: string
+  dnsNames?: string[]
+  ipAddresses?: string[]
+  notBefore?: string
+  notAfter?: string
+  daysRemaining: number
+  expired: boolean
+  selfSigned: boolean
+  fingerprint?: string
+  error?: string
+}
+
+export type GostServiceRuntimeStats = {
+  state: string
+  totalConns: number
+  currentConns: number
+  totalErrs: number
+  inputBytes: number
+  outputBytes: number
+}
+
+export type GostStatsSnapshot = {
+  services?: Record<string, GostServiceRuntimeStats>
+  totalConns: number
+  currentConns: number
+  totalErrs: number
+  inputBytes: number
+  outputBytes: number
+}
+
+export type GostStatus = {
+  enabled: boolean
+  state: GostRunState
+  pid?: number
+  startedAt?: string
+  uptimeSeconds?: number
+  mode: GostMode
+  listenAddr: string
+  httpEnabled: boolean
+  httpListenAddr?: string
+  binary: GostBinaryInfo
+  certificate: GostCertInfo
+  stats?: GostStatsSnapshot
+  credentials: { total: number; enabled: number }
+  lastError?: string
+  configFile: string
+  installing: boolean
+}
+
+export type GostCredential = {
+  id: string
+  username: string
+  passwordSet: boolean
+  enabled: boolean
+  remark?: string
+  createdAt: string
+  updatedAt: string
+  rotatedAt?: string
+}
+
+export type GostCredentialInput = {
+  username?: string
+  password?: string
+  enabled?: boolean
+  remark?: string
+}
+
+export type GostCredentialSecretResult = {
+  item: GostCredential
+  password: string
+}
+
+export type GostExportOptions = {
+  server?: string
+  port?: number
+  httpPort?: number
+  sni?: string
+  skipCertVerify?: boolean
+  pinFingerprint?: boolean
+}
+
+export type GostHTTPProxyForm = {
+  server: string
+  port: number
+  username: string
+  password: string
+  tls: boolean
+  sni?: string
+  fingerprint?: string
+  skipCertVerify: boolean
+}
+
+export type GostFireXExport = {
+  credentialId: string
+  username: string
+  password: string
+  mode: GostMode
+  relayYaml: string
+  httpForm?: GostHTTPProxyForm
+  httpYaml?: string
+  routing: {
+    cidrs: string[]
+    dnsServers: string[]
+    domains: string[]
+    rulesText: string
+  }
+  warnings?: string[]
+  warningCodes?: string[]
+  certPinned: boolean
+  certSelfSigned: boolean
+}
+
+export type GostLogLine = {
+  seq: number
+  time: string
+  stream: "stdout" | "stderr" | "system"
+  line: string
+}
