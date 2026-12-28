@@ -5,10 +5,10 @@
 // signing public key is configured and .sig assets are published, signatures
 // are verified strictly (invalid signatures are always rejected; HTTP 404 falls
 // back to mandatory SHA-256 verification). The platform binary is verified
-// against the single SHA256SUMS manifest (with a transitional 404 fallback to
-// per-asset .sha256), re-verified right before install to prevent TOCTOU,
-// staged atomically in the executable directory with a hard-linked .bak
-// snapshot, and protected by startup health probing with automatic rollback.
+// against the single SHA256SUMS manifest and version.json asset bindings,
+// re-verified right before install to prevent TOCTOU, staged atomically in the
+// executable directory with a hard-linked .bak snapshot, and protected by
+// startup health probing with automatic rollback.
 package updater
 
 import (
@@ -629,7 +629,7 @@ func (u *Updater) fetchReleaseFromGitHub(ctx context.Context, cfg Config) (*rele
 	}
 
 	target := targetName()
-	assetNames := []string{target, SHA256SUMSName, target + ".sha256", "version.json"}
+	assetNames := []string{target, SHA256SUMSName, "version.json"}
 	assets := make([]assetInfo, 0, len(assetNames))
 	for _, name := range assetNames {
 		assets = append(assets, assetInfo{
@@ -682,21 +682,15 @@ func (u *Updater) fetchReleaseViaProxy(ctx context.Context, cfg Config) (*releas
 		return nil, fmt.Errorf("invalid proxy release tag %q: %w", release.TagName, err)
 	}
 
-	// Load version.json when published on the release (both stable and dev) so
-	// optional Ed25519 signatures, asset bindings, and manifest release_notes
-	// are verified consistently across direct and proxy sources.
-	if versionAsset := findAsset(release.Assets, "version.json"); versionAsset != nil {
-		if err := u.loadReleaseVersion(ctx, cfg, &release, versionAsset); err != nil {
-			if cfg.Channel != "stable" {
-				// Signature / integrity errors must never be downgraded to warnings.
-				if errors.Is(err, errSignatureFailed) || errors.Is(err, errManifestInvalid) {
-					return nil, err
-				}
-				u.logger.Warn("update: version metadata unavailable", "tag", release.TagName, "err", err)
-			} else if errors.Is(err, errSignatureFailed) || errors.Is(err, errManifestInvalid) {
-				return nil, err
-			}
-		}
+	// Require version.json on every release (both stable and dev) so optional
+	// Ed25519 signatures, asset bindings, and manifest release_notes are
+	// verified consistently across direct and proxy sources.
+	versionAsset := findAsset(release.Assets, "version.json")
+	if versionAsset == nil {
+		return nil, fmt.Errorf("%w: release %s is missing version.json", errManifestInvalid, release.TagName)
+	}
+	if err := u.loadReleaseVersion(ctx, cfg, &release, versionAsset); err != nil {
+		return nil, err
 	}
 	return &release, nil
 }
@@ -719,6 +713,9 @@ func (u *Updater) loadReleaseVersion(ctx context.Context, cfg Config, release *r
 	if err := u.verifyOptionalSignature(ctx, body, sigURL); err != nil {
 		return fmt.Errorf("%w: verify version metadata: %w", errSignatureFailed, err)
 	}
+	if tag := strings.TrimSpace(info.Tag); tag != "" && tag != strings.TrimSpace(release.TagName) {
+		return fmt.Errorf("%w: version manifest tag %q does not match release tag %q", errManifestInvalid, tag, release.TagName)
+	}
 	expectedHash, err := expectedHashFromManifest(info, targetName())
 	if err != nil {
 		return fmt.Errorf("%w: %w", errManifestInvalid, err)
@@ -727,20 +724,15 @@ func (u *Updater) loadReleaseVersion(ctx context.Context, cfg Config, release *r
 	release.Commit = strings.TrimSpace(info.Commit)
 	release.BuildTime = strings.TrimSpace(info.BuildTime)
 	release.ExpectedHash = expectedHash
-	// Prefer release_notes bound to this exact build over the mutable release
-	// body; keep the proxy body fallback for legacy manifests (TODO(ota-compat)).
-	if notes := strings.TrimSpace(info.ReleaseNotes); notes != "" {
-		release.Body = notes
-	}
+	release.Body = strings.TrimSpace(info.ReleaseNotes)
 	return nil
 }
 
-// expectedHashFromManifest returns the lowercased hex digest for target when
-// the manifest includes an assets map. Legacy manifests without an assets map
-// return ("", nil) so verification still relies on SHA256SUMS (TODO(ota-compat)).
+// expectedHashFromManifest returns the lowercased hex SHA-256 digest for
+// target from version.json's mandatory assets map.
 func expectedHashFromManifest(info releaseVersionInfo, target string) (string, error) {
 	if len(info.Assets) == 0 {
-		return "", nil
+		return "", fmt.Errorf("version manifest missing assets map")
 	}
 	digest, ok := info.Assets[target]
 	if !ok {
@@ -1012,11 +1004,10 @@ func (u *Updater) download(ctx context.Context, cfg Config, release *releaseInfo
 	target := targetName()
 	binaryAsset := findAsset(release.Assets, target)
 	sumsAsset := findAsset(release.Assets, SHA256SUMSName)
-	legacySumAsset := findAsset(release.Assets, target+".sha256")
 	if binaryAsset == nil {
 		return "", "", fmt.Errorf("no asset found for %s in release %s", target, release.TagName)
 	}
-	if sumsAsset == nil && legacySumAsset == nil {
+	if sumsAsset == nil {
 		return "", "", fmt.Errorf("release %s is missing %s, refusing unverified update (no sha256 manifest)", release.TagName, SHA256SUMSName)
 	}
 
@@ -1046,7 +1037,7 @@ func (u *Updater) download(ctx context.Context, cfg Config, release *releaseInfo
 	u.status.Progress = progressVerifyStart
 	u.mu.Unlock()
 
-	sums, err := u.fetchChecksumManifest(dlCtx, cfg, sumsAsset, legacySumAsset)
+	sums, err := u.fetchChecksumManifest(dlCtx, cfg, sumsAsset)
 	if err != nil {
 		_ = os.Remove(tmpPath)
 		return "", "", err
@@ -1056,7 +1047,11 @@ func (u *Updater) download(ctx context.Context, cfg Config, release *releaseInfo
 		_ = os.Remove(tmpPath)
 		return "", "", err
 	}
-	if release.ExpectedHash != "" && !strings.EqualFold(expectedHash, release.ExpectedHash) {
+	if release.ExpectedHash == "" {
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("version.json is missing expected sha256 for %s", target)
+	}
+	if !strings.EqualFold(expectedHash, release.ExpectedHash) {
 		_ = os.Remove(tmpPath)
 		return "", "", fmt.Errorf("sha256 manifest mismatch with version.json: manifest=%s checksum=%s", release.ExpectedHash, expectedHash)
 	}
@@ -1079,44 +1074,23 @@ func (u *Updater) download(ctx context.Context, cfg Config, release *releaseInfo
 	return finalPath, strings.ToLower(expectedHash), nil
 }
 
-// fetchChecksumManifest fetches the primary SHA256SUMS manifest and verifies
-// its optional Ed25519 signature. When SHA256SUMS returns 404 (or is absent
-// from a legacy release), it falls back to per-file <target>.sha256.
-// TODO(ota-compat): remove the per-file .sha256 fallback once all legacy
-// releases and mirrors serve SHA256SUMS.
-func (u *Updater) fetchChecksumManifest(ctx context.Context, cfg Config, sumsAsset, legacySumAsset *assetInfo) ([]byte, error) {
-	if sumsAsset != nil {
-		url := u.resolveDownloadURL(cfg, sumsAsset.BrowserDownloadURL)
-		body, status, err := u.httpGetBounded(ctx, url, maxSumsSize)
-		if err != nil {
-			return nil, fmt.Errorf("fetch %s: %w", SHA256SUMSName, err)
-		}
-		if status == http.StatusOK {
-			sigURL := u.resolveDownloadURL(cfg, sumsAsset.BrowserDownloadURL+".sig")
-			if err := u.verifyOptionalSignature(ctx, body, sigURL); err != nil {
-				return nil, fmt.Errorf("verify %s: %w", SHA256SUMSName, err)
-			}
-			return body, nil
-		}
-		if status != http.StatusNotFound || legacySumAsset == nil {
-			return nil, fmt.Errorf("fetch %s: %s returned status %d", SHA256SUMSName, SHA256SUMSName, status)
-		}
-		u.logger.Warn("update: SHA256SUMS not found (404), falling back to legacy per-file sha256", "asset", legacySumAsset.Name)
-	}
-	if legacySumAsset == nil {
+// fetchChecksumManifest fetches the single SHA256SUMS manifest and verifies
+// its optional Ed25519 signature.
+func (u *Updater) fetchChecksumManifest(ctx context.Context, cfg Config, sumsAsset *assetInfo) ([]byte, error) {
+	if sumsAsset == nil {
 		return nil, fmt.Errorf("missing %s checksum manifest", SHA256SUMSName)
 	}
-	url := u.resolveDownloadURL(cfg, legacySumAsset.BrowserDownloadURL)
+	url := u.resolveDownloadURL(cfg, sumsAsset.BrowserDownloadURL)
 	body, status, err := u.httpGetBounded(ctx, url, maxSumsSize)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s: %w", legacySumAsset.Name, err)
+		return nil, fmt.Errorf("fetch %s: %w", SHA256SUMSName, err)
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("fetch %s: returned status %d", legacySumAsset.Name, status)
+		return nil, fmt.Errorf("fetch %s: %s returned status %d", SHA256SUMSName, SHA256SUMSName, status)
 	}
-	sigURL := u.resolveDownloadURL(cfg, legacySumAsset.BrowserDownloadURL+".sig")
+	sigURL := u.resolveDownloadURL(cfg, sumsAsset.BrowserDownloadURL+".sig")
 	if err := u.verifyOptionalSignature(ctx, body, sigURL); err != nil {
-		return nil, fmt.Errorf("verify %s: %w", legacySumAsset.Name, err)
+		return nil, fmt.Errorf("verify %s: %w", SHA256SUMSName, err)
 	}
 	return body, nil
 }

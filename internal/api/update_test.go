@@ -69,7 +69,12 @@ func TestUpdateApplyForceAcrossChannels(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": tag, "prerelease": tc.channel == "dev", "assets": assets})
 				case "/version.json":
-					_ = json.NewEncoder(w).Encode(map[string]string{"version": "dev-9999-20260930-bbbbbbb", "commit": "bbbbbbb", "tag": tag})
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"version": "dev-9999-20260930-bbbbbbb",
+						"commit":  "bbbbbbb",
+						"tag":     tag,
+						"assets":  map[string]string{target: fmt.Sprintf("%x", sha256.Sum256(binary))},
+					})
 				case "/" + target:
 					downloads.Add(1)
 					_, _ = w.Write(binary)

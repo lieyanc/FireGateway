@@ -28,6 +28,7 @@ import (
 // download sources (proxy mirror, GitHub direct) and both channels
 // (stable, dev), including the dev-channel same-commit skip.
 func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
+	dummyAssets := map[string]string{targetName(): strings.Repeat("a", 64)}
 	cases := []struct {
 		name         string
 		cfg          Config
@@ -42,7 +43,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			name:         "proxy stable selects newest stable release",
 			cfg:          Config{Channel: "stable", Source: "proxy", Repo: "owner/repo"},
 			localVersion: "v1.0.0",
-			remote:       releaseVersionInfo{Tag: "v1.4.0"},
+			remote:       releaseVersionInfo{Version: "v1.4.0", Tag: "v1.4.0", Assets: dummyAssets},
 			wantUpdate:   true,
 			wantLatest:   "v1.4.0",
 		},
@@ -50,7 +51,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			name:         "proxy stable skips older release",
 			cfg:          Config{Channel: "stable", Source: "proxy", Repo: "owner/repo"},
 			localVersion: "v1.5.0",
-			remote:       releaseVersionInfo{Tag: "v1.4.0"},
+			remote:       releaseVersionInfo{Version: "v1.4.0", Tag: "v1.4.0", Assets: dummyAssets},
 			wantUpdate:   false,
 			wantLatest:   "v1.4.0",
 		},
@@ -59,7 +60,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			cfg:          Config{Channel: "dev", Source: "proxy", Repo: "owner/repo"},
 			localVersion: "dev-0007-20260401-aaaaaaa",
 			localCommit:  "aaaaaaa",
-			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev"},
+			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev", Assets: dummyAssets},
 			wantUpdate:   true,
 			wantLatest:   "dev-0042-20260425-bbbbbbb",
 		},
@@ -68,7 +69,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			cfg:          Config{Channel: "dev", Source: "proxy", Repo: "owner/repo"},
 			localVersion: "dev-0042-20260425-bbbbbbb",
 			localCommit:  "bbbbbbb",
-			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev"},
+			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev", Assets: dummyAssets},
 			wantUpdate:   false,
 			wantLatest:   "dev-0042-20260425-bbbbbbb",
 		},
@@ -77,7 +78,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			cfg:          Config{Channel: "dev", Repo: "owner/repo"},
 			localVersion: "dev-0007-20260401-aaaaaaa",
 			localCommit:  "aaaaaaa",
-			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev"},
+			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev", Assets: dummyAssets},
 			direct:       true,
 			wantUpdate:   true,
 			wantLatest:   "dev-0042-20260425-bbbbbbb",
@@ -87,7 +88,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			cfg:          Config{Channel: "dev", Repo: "owner/repo"},
 			localVersion: "dev-0042-20260425-bbbbbbb",
 			localCommit:  "bbbbbbb",
-			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev"},
+			remote:       releaseVersionInfo{Version: "dev-0042-20260425-bbbbbbb", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev", Assets: dummyAssets},
 			direct:       true,
 			wantUpdate:   false,
 			wantLatest:   "dev-0042-20260425-bbbbbbb",
@@ -96,7 +97,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 			name:         "github direct stable reads latest metadata",
 			cfg:          Config{Channel: "stable", Repo: "owner/repo"},
 			localVersion: "v1.0.0",
-			remote:       releaseVersionInfo{Version: "v1.4.0", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "v1.4.0"},
+			remote:       releaseVersionInfo{Version: "v1.4.0", Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "v1.4.0", Assets: dummyAssets},
 			direct:       true,
 			wantUpdate:   true,
 			wantLatest:   "v1.4.0",
@@ -130,7 +131,13 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch r.URL.Path {
 					case "/api/releases/owner/repo/latest":
-						_ = json.NewEncoder(w).Encode(releaseInfo{TagName: tc.remote.Tag, Assets: []assetInfo{}})
+						_ = json.NewEncoder(w).Encode(releaseInfo{
+							TagName: tc.remote.Tag,
+							Assets: []assetInfo{{
+								Name:               "version.json",
+								BrowserDownloadURL: "https://github.com/owner/repo/releases/download/" + tc.remote.Tag + "/version.json",
+							}},
+						})
 					case "/api/releases/owner/repo/dev":
 						_ = json.NewEncoder(w).Encode(releaseInfo{
 							TagName:         "dev",
@@ -141,7 +148,7 @@ func TestCheckOnlyAcrossSourcesAndChannels(t *testing.T) {
 								BrowserDownloadURL: "https://github.com/owner/repo/releases/download/dev/version.json",
 							}},
 						})
-					case "/download/owner/repo/dev/version.json":
+					case "/download/owner/repo/" + tc.remote.Tag + "/version.json":
 						_ = json.NewEncoder(w).Encode(tc.remote)
 					default:
 						t.Errorf("unexpected path: %s", r.URL.Path)
@@ -180,7 +187,7 @@ func TestCheckOnlyGitHubDirectNoRelease(t *testing.T) {
 
 // proxyRelease serves a proxy-mode release whose assets are the given names;
 // files maps asset name to body. Any path outside that set fails the test,
-// which also catches leftover requests for .sig or per-asset .sha256 files.
+// which also catches unexpected requests for optional .sig or obsolete files.
 func proxyRelease(t *testing.T, channel, tag string, commit string, files map[string][]byte) *httptest.Server {
 	t.Helper()
 	apiTag := "latest"
@@ -236,6 +243,7 @@ func TestPerformUpdateDownloadsAndVerifiesPrerelease(t *testing.T) {
 	remoteVersion := "dev-0042-20260425-bbbbbbb"
 	versionJSON, _ := json.Marshal(releaseVersionInfo{
 		Version: remoteVersion, Commit: "bbbbbbb", BuildTime: "2026-04-25T00:00:00Z", Tag: "dev",
+		Assets: map[string]string{target: hexSum(binary)},
 	})
 	// Multi-platform manifest with look-alike names around the real target,
 	// so the test exercises line selection rather than a one-line file.
@@ -303,7 +311,10 @@ func TestPerformUpdateGitHubDirectStable(t *testing.T) {
 
 	target := targetName()
 	binary := []byte("stable binary")
-	metadata, _ := json.Marshal(releaseVersionInfo{Version: "v1.4.0", Commit: "bbbbbbb", Tag: "v1.4.0"})
+	metadata, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0", Commit: "bbbbbbb", Tag: "v1.4.0",
+		Assets: map[string]string{target: hexSum(binary)},
+	})
 	sums := sha256SumsBody(map[string]string{target: hexSum(binary), "firegateway-linux-riscv64": hexSum([]byte("x"))})
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -348,6 +359,19 @@ func TestPerformUpdateGitHubDirectStable(t *testing.T) {
 func TestPerformUpdateRejectsUnverifiableReleases(t *testing.T) {
 	target := targetName()
 	binary := []byte("new binary")
+	wrongHash := hexSum([]byte("something else"))
+	validManifest, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0",
+		Commit:  strings.Repeat("b", 40),
+		Tag:     "v1.4.0",
+		Assets:  map[string]string{target: hexSum(binary)},
+	})
+	wrongHashManifest, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0",
+		Commit:  strings.Repeat("b", 40),
+		Tag:     "v1.4.0",
+		Assets:  map[string]string{target: wrongHash},
+	})
 
 	cases := []struct {
 		name      string
@@ -355,14 +379,20 @@ func TestPerformUpdateRejectsUnverifiableReleases(t *testing.T) {
 		wantError string
 	}{
 		{
+			name:      "missing version.json",
+			files:     map[string][]byte{target: binary, SHA256SUMSName: sha256SumsBody(map[string]string{target: hexSum(binary)})},
+			wantError: "version.json",
+		},
+		{
 			name:      "missing SHA256SUMS",
-			files:     map[string][]byte{target: binary},
+			files:     map[string][]byte{target: binary, "version.json": validManifest},
 			wantError: "sha256",
 		},
 		{
 			name: "SHA256SUMS without platform entry",
 			files: map[string][]byte{
-				target: binary,
+				target:         binary,
+				"version.json": validManifest,
 				SHA256SUMSName: sha256SumsBody(map[string]string{
 					"firegateway-other-os": hexSum(binary),
 					target + "64":          hexSum(binary),
@@ -374,7 +404,8 @@ func TestPerformUpdateRejectsUnverifiableReleases(t *testing.T) {
 			name: "hash mismatch",
 			files: map[string][]byte{
 				target:         binary,
-				SHA256SUMSName: sha256SumsBody(map[string]string{target: hexSum([]byte("something else"))}),
+				"version.json": wrongHashManifest,
+				SHA256SUMSName: sha256SumsBody(map[string]string{target: wrongHash}),
 			},
 			wantError: "sha256 mismatch",
 		},
@@ -779,13 +810,18 @@ func TestAntiTOCTOURejectsTamperedPendingBinaryBeforeExec(t *testing.T) {
 	}
 }
 
-func TestLegacyPerFileSHA256FallbackOn404(t *testing.T) {
+func TestSHA256SUMS404RejectedWithoutPerFileFallback(t *testing.T) {
 	setTestVersion(t, "v1.0.0", "")
 	target := targetName()
-	binary := []byte("legacy binary")
-	metadata, _ := json.Marshal(releaseVersionInfo{Version: "v1.4.0", Commit: "bbbbbbb", Tag: "v1.4.0"})
-	legacySum := []byte(fmt.Sprintf("%s  %s\n", hexSum(binary), target))
+	binary := []byte("new binary")
+	metadata, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0",
+		Commit:  strings.Repeat("b", 40),
+		Tag:     "v1.4.0",
+		Assets:  map[string]string{target: hexSum(binary)},
+	})
 
+	var requestedPerFile atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/owner/repo/releases/latest/download/version.json":
@@ -794,24 +830,50 @@ func TestLegacyPerFileSHA256FallbackOn404(t *testing.T) {
 			_, _ = w.Write(binary)
 		case "/owner/repo/releases/download/v1.4.0/" + SHA256SUMSName:
 			http.NotFound(w, r)
-		case "/owner/repo/releases/download/v1.4.0/" + target + ".sha256":
-			_, _ = w.Write(legacySum)
 		default:
+			if strings.HasSuffix(r.URL.Path, ".sha256") {
+				requestedPerFile.Store(true)
+			}
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
 	setTestGitHubBaseURL(t, server.URL)
 
-	var reachedBeforeExec bool
 	u := testUpdater(Config{Channel: "stable", Repo: "owner/repo"}, t.TempDir())
 	u.hooks.BeforeExec = func(string) error {
-		reachedBeforeExec = true
-		return fmt.Errorf("test stops before exec")
+		t.Fatal("missing SHA256SUMS must never reach BeforeExec")
+		return nil
 	}
 	u.performUpdate(context.Background())
-	if !reachedBeforeExec {
-		t.Fatalf("expected legacy .sha256 fallback to succeed and reach BeforeExec, got %+v", u.Status())
+	if requestedPerFile.Load() {
+		t.Fatal("updater must not fall back to per-file checksum endpoints")
+	}
+	if s := u.Status(); s.State != "failed" || !strings.Contains(s.Error, SHA256SUMSName) {
+		t.Fatalf("expected SHA256SUMS 404 failure, got %+v", s)
+	}
+}
+
+func TestManifestMissingAssetsRejected(t *testing.T) {
+	setTestVersion(t, "v1.0.0", "")
+	metadata, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0",
+		Commit:  strings.Repeat("b", 40),
+		Tag:     "v1.4.0",
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/owner/repo/releases/latest/download/version.json" {
+			_, _ = w.Write(metadata)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	setTestGitHubBaseURL(t, server.URL)
+
+	_, err := testUpdater(Config{Channel: "stable", Repo: "owner/repo"}, t.TempDir()).CheckOnly(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "assets") {
+		t.Fatalf("expected missing assets map error, got %v", err)
 	}
 }
 
@@ -855,6 +917,7 @@ func TestProxyPrefersManifestReleaseNotes(t *testing.T) {
 		Version:      "dev-0002-20260402-bbbbbbb",
 		Commit:       strings.Repeat("b", 40),
 		Tag:          "dev",
+		Assets:       map[string]string{targetName(): strings.Repeat("b", 64)},
 		ReleaseNotes: "## Development build\n\nManifest notes",
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

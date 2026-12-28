@@ -226,8 +226,8 @@ func isHex(value string) bool {
 }
 
 // validateAssetBinding verifies that asset appears in both the manifest's
-// assets map and the SHA256SUMS (or single-line .sha256) file with matching
-// exact bare filename and 64-hex SHA-256 digest.
+// assets map and the SHA256SUMS file with matching exact bare filename and
+// 64-hex SHA-256 digest.
 func validateAssetBinding(asset string, manifestBody, checksumBody []byte) error {
 	var manifest struct {
 		Assets map[string]string `json:"assets"`

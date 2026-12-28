@@ -282,8 +282,7 @@ jobs:
             ASSETS="$(jq -cn --argjson assets "$ASSETS" --arg name "$FILE_NAME" --arg digest "${DIGEST,,}" '$assets + {($name):$digest}')"
           done < release/SHA256SUMS
 
-          # TODO(ota-compat): keep top-level version/commit/build_time/tag fields
-          # intact and keep manifest well within 64 KiB so existing nodes upgrade cleanly.
+          # Build the standard version.json manifest (<= 64 KiB).
           jq -n \
             --arg version "$VERSION" \
             --arg commit "$COMMIT" \
@@ -344,7 +343,7 @@ jobs:
           git tag -f dev "${GITHUB_SHA}"
           git push --force origin refs/tags/dev
           if gh release view dev --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            PREVIOUS_ASSETS="$(gh release view dev --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name | select(startswith("firegateway-") or endswith(".sig"))')"
+            PREVIOUS_ASSETS="$(gh release view dev --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name | select(startswith("firegateway-") or endswith(".sig") or endswith(".sha256"))')"
             while IFS= read -r NAME; do
               if [[ -n "$NAME" && ! -f "release/${NAME}" ]]; then
                 gh release delete-asset dev "$NAME" --yes --repo "${GITHUB_REPOSITORY}"
@@ -456,8 +455,7 @@ jobs:
             ASSETS="$(jq -cn --argjson assets "$ASSETS" --arg name "$FILE_NAME" --arg digest "${DIGEST,,}" '$assets + {($name):$digest}')"
           done < release/SHA256SUMS
 
-          # TODO(ota-compat): keep top-level version/commit/build_time/tag fields
-          # intact and keep manifest well within 64 KiB so existing nodes upgrade cleanly.
+          # Build the standard version.json manifest (<= 64 KiB).
           jq -n \
             --arg version "$VERSION" \
             --arg commit "$COMMIT" \
@@ -497,12 +495,14 @@ jobs:
                 -verify-public-key "$VERIFY_KEY" \
                 -verify-asset "$NAME" \
                 -expected-tag "$RELEASE_TAG" \
+                -expected-commit "$COMMIT" \
                 release/version.json release/SHA256SUMS
             else
               go run ./scripts/sign \
                 -allow-unsigned \
                 -verify-asset "$NAME" \
                 -expected-tag "$RELEASE_TAG" \
+                -expected-commit "$COMMIT" \
                 release/version.json release/SHA256SUMS
             fi
           done
