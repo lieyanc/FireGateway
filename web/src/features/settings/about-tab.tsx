@@ -60,11 +60,13 @@ export function AboutTab() {
         />
       </CardContent>
       <CardFooter>
-        <Button variant="outline" asChild>
-          <a href={REPO_URL} target="_blank" rel="noreferrer">
-            <ExternalLinkIcon data-icon="inline-start" />
-            {t("settings.about.github")}
-          </a>
+        <Button
+          variant="outline"
+          nativeButton={false}
+          render={<a href={REPO_URL} target="_blank" rel="noreferrer" />}
+        >
+          <ExternalLinkIcon data-icon="inline-start" />
+          {t("settings.about.github")}
         </Button>
       </CardFooter>
     </Card>

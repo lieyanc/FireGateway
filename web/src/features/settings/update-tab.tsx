@@ -1,7 +1,7 @@
 import * as React from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQueryClient } from "@tanstack/react-query"
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -14,7 +14,9 @@ import {
 import { toast } from "sonner"
 import { z } from "zod"
 
+import { ConfirmDialog } from "@/components/common/confirm-dialog"
 import { QueryError } from "@/components/common/query-state"
+import { ReleaseNotes } from "@/components/common/release-notes"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -54,10 +56,14 @@ import { useSaveSection } from "@/features/settings/save-section"
 import { useI18n, type Translate } from "@/i18n"
 import { api } from "@/lib/api"
 import { toastError } from "@/lib/errors"
-import { qk, useSettings, useVersion } from "@/lib/queries"
+import {
+  qk,
+  UPDATE_BUSY_STATES,
+  useSettings,
+  useUpdateStatus,
+  useVersion,
+} from "@/lib/queries"
 import type { Settings, UpdateState, UpdateStatus } from "@/lib/types"
-
-const BUSY_STATES = new Set<UpdateState>(["checking", "downloading", "waiting", "applying"])
 
 export function UpdateTab() {
   const settings = useSettings()
@@ -67,7 +73,10 @@ export function UpdateTab() {
       {settings.isPending ? (
         <Skeleton className="h-96" />
       ) : settings.isError ? (
-        <QueryError error={settings.error} onRetry={() => void settings.refetch()} />
+        <QueryError
+          error={settings.error}
+          onRetry={() => void settings.refetch()}
+        />
       ) : (
         <UpdateSettingsCard value={settings.data.update} />
       )}
@@ -80,7 +89,7 @@ export function UpdateTab() {
 function StateBadge({ state }: { state: UpdateState }) {
   const { t } = useI18n()
   const label = t(`settings.update.states.${state}`)
-  if (BUSY_STATES.has(state)) {
+  if (UPDATE_BUSY_STATES.has(state)) {
     return (
       <Badge variant="outline">
         <Spinner data-icon="inline-start" />
@@ -113,16 +122,13 @@ function UpdateStatusCard() {
   const version = useVersion()
   // Set once an install was requested: failures after that mean "restarting".
   const [restarting, setRestarting] = React.useState(false)
+  const [confirmMode, setConfirmMode] = React.useState<
+    null | "normal" | "force"
+  >(null)
 
-  const status = useQuery({
-    queryKey: qk.updateStatus,
-    queryFn: api.update.status,
-    retry: false,
-    staleTime: 0,
-    refetchInterval: (query) => {
-      const state = query.state.data?.state
-      return restarting || (state && BUSY_STATES.has(state)) ? 1500 : 5000
-    },
+  const status = useUpdateStatus(true, {
+    idleIntervalMs: 5000,
+    restarting,
   })
 
   // Reload once the server comes back running a different version.
@@ -134,13 +140,16 @@ function UpdateStatusCard() {
     else if (firstVersion.current !== current) window.location.reload()
   }, [status.data?.currentVersion])
 
-  const refresh = () => queryClient.invalidateQueries({ queryKey: qk.updateStatus })
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: qk.updateStatus })
 
   const check = useMutation({
     mutationFn: api.update.check,
     onSuccess: (res) => {
       if (res.hasUpdate && res.latestVersion) {
-        toast.info(t("settings.update.available", { version: res.latestVersion }))
+        toast.info(
+          t("settings.update.available", { version: res.latestVersion })
+        )
       } else {
         toast.success(t("settings.update.upToDate"))
       }
@@ -152,7 +161,9 @@ function UpdateStatusCard() {
   const apply = useMutation({
     mutationFn: api.update.apply,
     onSuccess: () => {
-      if (status.data?.state === "ready" || status.data?.state === "waiting") setRestarting(true)
+      if (status.data?.state === "ready" || status.data?.state === "waiting") {
+        setRestarting(true)
+      }
       toast.success(t("settings.update.started"))
     },
     onError: (error) => toastError(error, t),
@@ -167,7 +178,10 @@ function UpdateStatusCard() {
   })
 
   const data = status.data
-  const serverDown = status.isError && (restarting || data?.state === "applying" || data?.state === "waiting")
+  const serverDown =
+    status.isError &&
+    (restarting || data?.state === "applying" || data?.state === "waiting")
+  const targetVersion = data?.latestVersion || "—"
 
   return (
     <Card>
@@ -183,10 +197,16 @@ function UpdateStatusCard() {
               value: data?.currentVersion ?? version.data?.version ?? "–",
               mono: true,
             },
-            { label: t("settings.update.commit"), value: version.data?.commit || "–", mono: true },
+            {
+              label: t("settings.update.commit"),
+              value: version.data?.commit || "–",
+              mono: true,
+            },
             {
               label: t("settings.update.buildTime"),
-              value: version.data?.buildTime ? fmt.dateTime(version.data.buildTime) : "–",
+              value: version.data?.buildTime
+                ? fmt.dateTime(version.data.buildTime)
+                : "–",
             },
             {
               label: t("settings.update.channel"),
@@ -195,7 +215,9 @@ function UpdateStatusCard() {
             {
               label: t("settings.update.lastCheck"),
               value: data?.lastCheck ? (
-                <span title={fmt.dateTime(data.lastCheck)}>{fmt.relative(data.lastCheck)}</span>
+                <span title={fmt.dateTime(data.lastCheck)}>
+                  {fmt.relative(data.lastCheck)}
+                </span>
               ) : (
                 t("common.states.never")
               ),
@@ -223,7 +245,11 @@ function UpdateStatusCard() {
       <CardFooter className="flex flex-wrap gap-2">
         <Button
           variant="outline"
-          disabled={check.isPending || serverDown || (data && BUSY_STATES.has(data.state))}
+          disabled={
+            check.isPending ||
+            serverDown ||
+            (data && UPDATE_BUSY_STATES.has(data.state))
+          }
           onClick={() => check.mutate()}
         >
           {check.isPending ? (
@@ -231,11 +257,16 @@ function UpdateStatusCard() {
           ) : (
             <RefreshCwIcon data-icon="inline-start" />
           )}
-          {check.isPending ? t("settings.update.checking") : t("settings.update.check")}
+          {check.isPending
+            ? t("settings.update.checking")
+            : t("settings.update.check")}
         </Button>
         {data?.state === "ready" ? (
           <>
-            <Button disabled={apply.isPending || dismiss.isPending || serverDown} onClick={() => apply.mutate(false)}>
+            <Button
+              disabled={apply.isPending || dismiss.isPending || serverDown}
+              onClick={() => setConfirmMode("normal")}
+            >
               {apply.isPending ? (
                 <Spinner data-icon="inline-start" />
               ) : (
@@ -259,8 +290,11 @@ function UpdateStatusCard() {
         ) : (
           data &&
           hasNewer(data) &&
-          !BUSY_STATES.has(data.state) && (
-            <Button disabled={apply.isPending || serverDown} onClick={() => apply.mutate(false)}>
+          !UPDATE_BUSY_STATES.has(data.state) && (
+            <Button
+              disabled={apply.isPending || serverDown}
+              onClick={() => setConfirmMode("normal")}
+            >
               {apply.isPending ? (
                 <Spinner data-icon="inline-start" />
               ) : (
@@ -274,7 +308,7 @@ function UpdateStatusCard() {
           <Button
             variant="destructive"
             disabled={apply.isPending || dismiss.isPending || serverDown}
-            onClick={() => apply.mutate(true)}
+            onClick={() => setConfirmMode("force")}
           >
             {apply.isPending && apply.variables ? (
               <Spinner data-icon="inline-start" />
@@ -285,6 +319,32 @@ function UpdateStatusCard() {
           </Button>
         )}
       </CardFooter>
+
+      <ConfirmDialog
+        open={confirmMode !== null}
+        onOpenChange={(open) => !open && setConfirmMode(null)}
+        destructive={confirmMode === "force"}
+        title={
+          confirmMode === "force"
+            ? t("settings.update.forceConfirmTitle")
+            : t("settings.update.confirmTitle")
+        }
+        description={
+          confirmMode === "force"
+            ? t("settings.update.forceConfirmDescription")
+            : t("settings.update.confirmDescription", {
+                version: targetVersion,
+              })
+        }
+        confirmLabel={
+          confirmMode === "force"
+            ? t("settings.update.forceApply")
+            : data?.state === "ready"
+              ? t("settings.update.apply")
+              : t("settings.update.updateNow")
+        }
+        onConfirm={() => apply.mutateAsync(confirmMode === "force")}
+      />
     </Card>
   )
 }
@@ -306,7 +366,9 @@ function StatusDetails({ status }: { status: UpdateStatus }) {
         <StateBadge state={status.state} />
         {hasNewer(status) ? (
           <span className="text-sm font-medium">
-            {t("settings.update.available", { version: status.latestVersion ?? "" })}
+            {t("settings.update.available", {
+              version: status.latestVersion ?? "",
+            })}
           </span>
         ) : (
           status.lastCheck &&
@@ -324,7 +386,16 @@ function StatusDetails({ status }: { status: UpdateStatus }) {
 
       {showProgress && (
         <div className="flex flex-col gap-1.5">
-          <Progress value={percent} aria-label={t("settings.update.states.downloading")} />
+          <div className="relative overflow-hidden rounded-full">
+            <Progress
+              value={percent}
+              aria-label={t("settings.update.states.downloading")}
+            />
+            <span
+              aria-hidden
+              className="fx-progress-sheen pointer-events-none absolute inset-y-0 left-0 w-1/3 bg-gradient-to-r from-transparent via-white/35 to-transparent"
+            />
+          </div>
           <span className="text-xs text-muted-foreground tabular-nums">
             {status.state === "downloading"
               ? t("settings.update.downloading", { percent })
@@ -368,12 +439,7 @@ function StatusDetails({ status }: { status: UpdateStatus }) {
       )}
 
       {status.releaseNotes && hasNewer(status) && (
-        <div className="flex flex-col gap-2">
-          <h3 className="text-sm font-medium">{t("settings.update.releaseNotes")}</h3>
-          <pre className="max-h-64 overflow-auto rounded-lg bg-muted p-3 text-xs whitespace-pre-wrap">
-            {status.releaseNotes}
-          </pre>
-        </div>
+        <ReleaseNotes notes={status.releaseNotes} />
       )}
     </div>
   )
@@ -423,7 +489,9 @@ function toFormValues(value: Settings["update"]): UpdateValues {
   return {
     enabled: value.enabled,
     channel: value.channel === "dev" ? "dev" : "stable",
-    interval: String(hours ? seconds / 3600 : Math.max(1, Math.round(seconds / 60))),
+    interval: String(
+      hours ? seconds / 3600 : Math.max(1, Math.round(seconds / 60))
+    ),
     intervalUnit: hours ? "hours" : "minutes",
     source: value.source === "proxy" ? "proxy" : "github",
     proxyBaseUrl: value.proxyBaseUrl ?? "",
@@ -443,6 +511,13 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
   })
   const { errors, isSubmitting } = form.formState
   const source = useWatch({ control: form.control, name: "source" })
+  const intervalUnits = React.useMemo(
+    () => ({
+      minutes: t("settings.update.settings.intervalMinutes"),
+      hours: t("settings.update.settings.intervalHours"),
+    }),
+    [t]
+  )
 
   const onSubmit = form.handleSubmit(async (v) => {
     const unit = v.intervalUnit === "hours" ? 3600 : 60
@@ -468,7 +543,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
     <Card>
       <CardHeader>
         <CardTitle>{t("settings.update.settings.title")}</CardTitle>
-        <CardDescription>{t("settings.update.settings.description")}</CardDescription>
+        <CardDescription>
+          {t("settings.update.settings.description")}
+        </CardDescription>
       </CardHeader>
       <form onSubmit={onSubmit} noValidate className="contents">
         <CardContent>
@@ -482,7 +559,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
                     <FieldLabel htmlFor="update-enabled">
                       {t("settings.update.settings.enabled")}
                     </FieldLabel>
-                    <FieldDescription>{t("settings.update.settings.enabledHint")}</FieldDescription>
+                    <FieldDescription>
+                      {t("settings.update.settings.enabledHint")}
+                    </FieldDescription>
                   </FieldContent>
                   <Switch
                     id="update-enabled"
@@ -497,12 +576,18 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
               name="channel"
               render={({ field }) => (
                 <Field>
-                  <FieldLabel>{t("settings.update.settings.channel")}</FieldLabel>
+                  <FieldLabel>
+                    {t("settings.update.settings.channel")}
+                  </FieldLabel>
                   <ToggleGroup
-                    type="single"
                     variant="outline"
-                    value={field.value}
-                    onValueChange={(v) => v && field.onChange(v)}
+                    value={[field.value]}
+                    onValueChange={(vals) => {
+                      const next = vals[0]
+                      if (next === "stable" || next === "dev") {
+                        field.onChange(next)
+                      }
+                    }}
                     aria-label={t("settings.update.settings.channel")}
                   >
                     <ToggleGroupItem value="stable">
@@ -512,7 +597,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
                       {t("settings.update.settings.channelDev")}
                     </ToggleGroupItem>
                   </ToggleGroup>
-                  <FieldDescription>{t("settings.update.settings.channelHint")}</FieldDescription>
+                  <FieldDescription>
+                    {t("settings.update.settings.channelHint")}
+                  </FieldDescription>
                 </Field>
               )}
             />
@@ -533,19 +620,25 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
                   name="intervalUnit"
                   render={({ field }) => (
                     <Select
+                      items={intervalUnits}
                       value={field.value}
-                      onValueChange={(v) => field.onChange(v as IntervalUnit)}
+                      onValueChange={(v) =>
+                        v && field.onChange(v as IntervalUnit)
+                      }
                     >
-                      <SelectTrigger className="w-32" aria-label={t("settings.update.settings.interval")}>
+                      <SelectTrigger
+                        className="w-32"
+                        aria-label={t("settings.update.settings.interval")}
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         <SelectGroup>
                           <SelectItem value="minutes">
-                            {t("settings.update.settings.intervalMinutes")}
+                            {intervalUnits.minutes}
                           </SelectItem>
                           <SelectItem value="hours">
-                            {t("settings.update.settings.intervalHours")}
+                            {intervalUnits.hours}
                           </SelectItem>
                         </SelectGroup>
                       </SelectContent>
@@ -560,12 +653,18 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
               name="source"
               render={({ field }) => (
                 <Field>
-                  <FieldLabel>{t("settings.update.settings.source")}</FieldLabel>
+                  <FieldLabel>
+                    {t("settings.update.settings.source")}
+                  </FieldLabel>
                   <ToggleGroup
-                    type="single"
                     variant="outline"
-                    value={field.value}
-                    onValueChange={(v) => v && field.onChange(v)}
+                    value={[field.value]}
+                    onValueChange={(vals) => {
+                      const next = vals[0]
+                      if (next === "github" || next === "proxy") {
+                        field.onChange(next)
+                      }
+                    }}
                     aria-label={t("settings.update.settings.source")}
                   >
                     <ToggleGroupItem value="github">
@@ -575,7 +674,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
                       {t("settings.update.settings.sourceProxy")}
                     </ToggleGroupItem>
                   </ToggleGroup>
-                  <FieldDescription>{t("settings.update.settings.sourceHint")}</FieldDescription>
+                  <FieldDescription>
+                    {t("settings.update.settings.sourceHint")}
+                  </FieldDescription>
                 </Field>
               )}
             />
@@ -589,7 +690,7 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
                   type="url"
                   className="font-mono"
                   spellCheck={false}
-                  placeholder="https://"
+                  placeholder="https://mirror.example.com"
                   aria-invalid={!!errors.proxyBaseUrl}
                   {...form.register("proxyBaseUrl")}
                 />
@@ -597,7 +698,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
               </Field>
             )}
             <Field data-invalid={!!errors.repo || undefined}>
-              <FieldLabel htmlFor="update-repo">{t("settings.update.settings.repo")}</FieldLabel>
+              <FieldLabel htmlFor="update-repo">
+                {t("settings.update.settings.repo")}
+              </FieldLabel>
               <Input
                 id="update-repo"
                 className="font-mono"
@@ -609,7 +712,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
               {errors.repo ? (
                 <FieldError errors={[errors.repo]} />
               ) : (
-                <FieldDescription>{t("settings.update.settings.repoHint")}</FieldDescription>
+                <FieldDescription>
+                  {t("settings.update.settings.repoHint")}
+                </FieldDescription>
               )}
             </Field>
           </FieldGroup>
@@ -617,7 +722,9 @@ function UpdateSettingsCard({ value }: { value: Settings["update"] }) {
         <CardFooter>
           <Button type="submit" disabled={isSubmitting}>
             {isSubmitting && <Spinner data-icon="inline-start" />}
-            {isSubmitting ? t("common.actions.saving") : t("common.actions.save")}
+            {isSubmitting
+              ? t("common.actions.saving")
+              : t("common.actions.save")}
           </Button>
         </CardFooter>
       </form>

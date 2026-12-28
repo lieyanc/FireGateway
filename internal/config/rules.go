@@ -303,15 +303,19 @@ func writeJSONFile(path string, value any) error {
 		return err
 	}
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".firegateway-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	tmpPath := f.Name()
+	defer os.Remove(tmpPath)
 	defer f.Close()
+	if err = f.Chmod(0o600); err != nil {
+		return err
+	}
 	if _, err = f.Write(append(b, '\n')); err != nil {
 		return err
 	}
@@ -321,15 +325,10 @@ func writeJSONFile(path string, value any) error {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	if err = os.Rename(f.Name(), path); err != nil {
+	if err = os.Rename(tmpPath, path); err != nil {
 		return err
 	}
-	// Persist the directory entry as well as the file contents on Unix.
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return syncDir(dir)
 }
 
 // Restore installs shared state that did not originate from a local write,

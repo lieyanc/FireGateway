@@ -237,6 +237,16 @@ export const shell = defineMessages({
       reconnectingHint: "Live updates interrupted, retrying in {seconds}s",
       offline: "Offline",
     },
+    update: {
+      label: "Software update",
+      checking: "Checking…",
+      downloading: "Updating {percent}%",
+      waiting: "Waiting…",
+      applying: "Applying…",
+      ready: "Update ready {version}",
+      available: "Update {version}",
+      failed: "Update failed",
+    },
     language: "Language",
     theme: {
       label: "Theme",
@@ -285,6 +295,16 @@ export const shell = defineMessages({
       reconnecting: "重连中",
       reconnectingHint: "实时数据中断，{seconds} 秒后重试",
       offline: "离线",
+    },
+    update: {
+      label: "软件更新",
+      checking: "检查中…",
+      downloading: "更新中 {percent}%",
+      waiting: "等待连接…",
+      applying: "安装中…",
+      ready: "待安装 {version}",
+      available: "新版本 {version}",
+      failed: "更新失败",
     },
     language: "语言",
     theme: {

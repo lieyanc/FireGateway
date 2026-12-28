@@ -313,12 +313,16 @@ function RuleForm({
                   name="type"
                   render={({ field }) => (
                     <ToggleGroup
-                      type="single"
                       variant="outline"
                       spacing={0}
                       aria-labelledby="rule-type-label"
-                      value={field.value}
-                      onValueChange={(v) => v && field.onChange(v)}
+                      value={[field.value]}
+                      onValueChange={(vals) => {
+                        const next = vals[0]
+                        if (next === "tcp" || next === "udp") {
+                          field.onChange(next)
+                        }
+                      }}
                     >
                       <ToggleGroupItem value="tcp" className="px-4 font-mono">
                         TCP
@@ -370,8 +374,15 @@ function RuleForm({
                     <Field>
                       <FieldLabel htmlFor="rule-owner">{t("rules.form.owner")}</FieldLabel>
                       <Select
+                        items={Object.fromEntries([
+                          [NO_OWNER, t("rules.form.ownerNone")],
+                          ...(missing ? [[field.value, field.value]] : []),
+                          ...items.map((tn) => [tn.id, tn.name || tn.id]),
+                        ])}
                         value={field.value || NO_OWNER}
-                        onValueChange={(v) => field.onChange(v === NO_OWNER ? "" : v)}
+                        onValueChange={(v) =>
+                          v && field.onChange(v === NO_OWNER ? "" : v)
+                        }
                       >
                         <SelectTrigger id="rule-owner" className="w-full sm:max-w-80">
                           <SelectValue />
@@ -414,12 +425,16 @@ function RuleForm({
             <Field>
               <FieldLabel id="rule-mode-label">{t("rules.form.mode")}</FieldLabel>
               <ToggleGroup
-                type="single"
                 variant="outline"
                 spacing={0}
                 aria-labelledby="rule-mode-label"
-                value={mode}
-                onValueChange={(v) => v && switchMode(v as "single" | "range")}
+                value={[mode]}
+                onValueChange={(vals) => {
+                  const next = vals[0]
+                  if (next === "single" || next === "range") {
+                    switchMode(next)
+                  }
+                }}
               >
                 <ToggleGroupItem value="single" className="px-3">
                   {t("rules.form.single")}
@@ -551,12 +566,16 @@ function RuleForm({
                 name="aclMode"
                 render={({ field }) => (
                   <ToggleGroup
-                    type="single"
                     variant="outline"
                     spacing={0}
                     aria-labelledby="rule-acl-label"
-                    value={field.value}
-                    onValueChange={(v) => v && field.onChange(v)}
+                    value={[field.value]}
+                    onValueChange={(vals) => {
+                      const next = vals[0]
+                      if (next === "none" || next === "allow" || next === "deny") {
+                        field.onChange(next)
+                      }
+                    }}
                   >
                     <ToggleGroupItem value="none" className="px-3">
                       {t("rules.form.acl.none")}
@@ -639,7 +658,11 @@ function RuleForm({
                   control={form.control}
                   name="bandwidthUnit"
                   render={({ field }) => (
-                    <Select value={field.value} onValueChange={field.onChange}>
+                    <Select
+                      items={{ KB: "KB/s", MB: "MB/s" }}
+                      value={field.value}
+                      onValueChange={(v) => v && field.onChange(v)}
+                    >
                       <SelectTrigger className="w-24" aria-label={t("rules.form.limits.unit")}>
                         <SelectValue />
                       </SelectTrigger>

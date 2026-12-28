@@ -43,10 +43,8 @@ export function RuleStateCell({ rule }: { rule: RuleView }) {
       remoteNode(rule.runtime) ?? t("rules.remote.unknownNode")
     return (
       <Tooltip>
-        <TooltipTrigger asChild>
-          <span className="inline-flex" tabIndex={0}>
-            <RuleStateBadge state={state} />
-          </span>
+        <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+          <RuleStateBadge state={state} />
         </TooltipTrigger>
         <TooltipContent className="max-w-72">
           {t("rules.remote.hint", { node })}
@@ -61,14 +59,16 @@ export function RuleStateCell({ rule }: { rule: RuleView }) {
 
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          className="rounded-4xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-          aria-label={t("rules.failures.summary", { count: failures.length })}
-        >
-          <RuleStateBadge state={state} />
-        </button>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            className="rounded-4xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            aria-label={t("rules.failures.summary", { count: failures.length })}
+          />
+        }
+      >
+        <RuleStateBadge state={state} />
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80">
         <PopoverHeader>

@@ -6,7 +6,14 @@ import {
 } from "@tanstack/react-query"
 
 import { api, isApiError } from "@/lib/api"
-import type { MetricRange } from "@/lib/types"
+import type { MetricRange, UpdateState } from "@/lib/types"
+
+export const UPDATE_BUSY_STATES = new Set<UpdateState>([
+  "checking",
+  "downloading",
+  "waiting",
+  "applying",
+])
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -164,6 +171,26 @@ export function useLogLevel() {
 
 export function useSettings() {
   return useQuery({ queryKey: qk.settings, queryFn: api.settings.get })
+}
+
+export function useUpdateStatus(
+  enabled = true,
+  options: { idleIntervalMs?: number; restarting?: boolean } = {}
+) {
+  const { idleIntervalMs = 30_000, restarting = false } = options
+  return useQuery({
+    queryKey: qk.updateStatus,
+    queryFn: api.update.status,
+    enabled,
+    retry: false,
+    staleTime: 0,
+    refetchInterval: (query) => {
+      const state = query.state.data?.state
+      return restarting || (state && UPDATE_BUSY_STATES.has(state))
+        ? 1500
+        : idleIntervalMs
+    },
+  })
 }
 
 export function useTokens() {

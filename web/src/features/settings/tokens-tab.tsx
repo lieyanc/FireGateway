@@ -143,10 +143,10 @@ export function TokensTab() {
                   </TableCell>
                   <TableCell>
                     <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span className="text-muted-foreground">
-                          {fmt.relative(token.createdAt)}
-                        </span>
+                      <TooltipTrigger
+                        render={<span className="text-muted-foreground" />}
+                      >
+                        {fmt.relative(token.createdAt)}
                       </TooltipTrigger>
                       <TooltipContent>{fmt.dateTime(token.createdAt)}</TooltipContent>
                     </Tooltip>
@@ -265,8 +265,8 @@ function CreateTokenDialog({
             </div>
             <DialogFooter>
               <CopyButton value={plainToken} />
-              <DialogClose asChild>
-                <Button>{t("settings.tokens.done")}</Button>
+              <DialogClose render={<Button />}>
+                {t("settings.tokens.done")}
               </DialogClose>
             </DialogFooter>
           </>
@@ -290,10 +290,16 @@ function CreateTokenDialog({
               </Field>
             </FieldGroup>
             <DialogFooter>
-              <DialogClose asChild>
-                <Button type="button" variant="outline" disabled={isSubmitting}>
-                  {t("common.actions.cancel")}
-                </Button>
+              <DialogClose
+                render={
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={isSubmitting}
+                  />
+                }
+              >
+                {t("common.actions.cancel")}
               </DialogClose>
               <Button type="submit" disabled={isSubmitting}>
                 {isSubmitting && <Spinner data-icon="inline-start" />}

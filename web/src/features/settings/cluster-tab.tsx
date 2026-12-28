@@ -377,14 +377,14 @@ function Details({ state }: { state: ClusterStatus }) {
   }
   return (
     <Collapsible>
-      <CollapsibleTrigger asChild>
-        <Button variant="ghost" size="sm" className="group w-fit">
-          {t("cluster.details")}
-          <ChevronDownIcon
-            data-icon="inline-end"
-            className="transition-transform group-data-[state=open]:rotate-180"
-          />
-        </Button>
+      <CollapsibleTrigger
+        render={<Button variant="ghost" size="sm" className="group w-fit" />}
+      >
+        {t("cluster.details")}
+        <ChevronDownIcon
+          data-icon="inline-end"
+          className="transition-transform group-data-panel-open:rotate-180"
+        />
       </CollapsibleTrigger>
       <CollapsibleContent className="pt-2">
         <dl
@@ -543,8 +543,13 @@ function LegacyOverrides({ ids }: { ids: string[] }) {
         <span>{t("cluster.legacyHint")}</span>
         <span className="flex flex-wrap gap-1.5">
           {ids.map((id) => (
-            <Badge key={id} variant="outline" className="font-mono" asChild>
-              <Link to={`/rules/${encodeURIComponent(id)}`}>{id}</Link>
+            <Badge
+              key={id}
+              variant="outline"
+              className="font-mono"
+              render={<Link to={`/rules/${encodeURIComponent(id)}`} />}
+            >
+              {id}
             </Badge>
           ))}
         </span>

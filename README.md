@@ -103,7 +103,7 @@ Other sections (missing fields are filled in from the template on start):
 | `dataDir` | Traffic history, per-tenant traffic usage (`tenant-usage.json`) and downloaded updates (`./data`) |
 | `auth` | Node-local recovery flag; credentials from single-admin releases are migrated into the shared accounts on start |
 
-Environment variables `API_HOST`, `API_PORT` and `LOG_LEVEL` take precedence over the template for fields that are missing when the file is created or completed.
+All runtime settings are managed in `config.json` (no business-config environment variable overrides).
 
 ## HTTP API
 

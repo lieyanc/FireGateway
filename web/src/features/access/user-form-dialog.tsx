@@ -244,8 +244,12 @@ function UserForm({
             <Field data-invalid={!!errors.role || undefined}>
               <FieldLabel htmlFor="user-role">{t("access.users.form.role")}</FieldLabel>
               <Select
+                items={{
+                  member: t("access.users.roles.member"),
+                  admin: t("access.users.roles.admin"),
+                }}
                 value={field.value}
-                onValueChange={(v) => field.onChange(v as Role)}
+                onValueChange={(v) => v && field.onChange(v as Role)}
                 disabled={self}
               >
                 <SelectTrigger id="user-role" className="w-full">
@@ -276,8 +280,12 @@ function UserForm({
                 <Field data-invalid={!!errors.tenantId || undefined}>
                   <FieldLabel htmlFor="user-tenant">{t("access.users.form.tenant")}</FieldLabel>
                   <Select
-                    value={field.value}
-                    onValueChange={field.onChange}
+                    items={Object.fromEntries([
+                      ...(missing ? [[field.value, field.value]] : []),
+                      ...tenantItems.map((tn) => [tn.id, tn.name || tn.id]),
+                    ])}
+                    value={field.value || null}
+                    onValueChange={(v) => field.onChange(v ?? "")}
                     disabled={empty && !missing}
                   >
                     <SelectTrigger

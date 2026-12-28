@@ -36,20 +36,21 @@ export function AppSidebar() {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton size="lg" asChild>
-              <Link to="/" onClick={closeOnMobile}>
-                <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-                  <FlameIcon />
-                </div>
-                <div className="grid flex-1 text-left leading-tight">
-                  <span className="truncate font-semibold">
-                    {t("common.appName")}
-                  </span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {t("common.tagline")}
-                  </span>
-                </div>
-              </Link>
+            <SidebarMenuButton
+              size="lg"
+              render={<Link to="/" onClick={closeOnMobile} />}
+            >
+              <div className="flex aspect-square size-8 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
+                <FlameIcon />
+              </div>
+              <div className="grid flex-1 text-left leading-tight">
+                <span className="truncate font-semibold">
+                  {t("common.appName")}
+                </span>
+                <span className="truncate text-xs text-muted-foreground">
+                  {t("common.tagline")}
+                </span>
+              </div>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>
@@ -64,14 +65,12 @@ export function AppSidebar() {
                 return (
                   <SidebarMenuItem key={item.to}>
                     <SidebarMenuButton
-                      asChild
+                      render={<Link to={item.to} onClick={closeOnMobile} />}
                       isActive={isNavActive(pathname, item.to)}
                       tooltip={label}
                     >
-                      <Link to={item.to} onClick={closeOnMobile}>
-                        <item.icon />
-                        <span>{label}</span>
-                      </Link>
+                      <item.icon />
+                      <span>{label}</span>
                     </SidebarMenuButton>
                   </SidebarMenuItem>
                 )

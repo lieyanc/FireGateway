@@ -223,7 +223,8 @@ export function RulesTable({ rules }: { rules: RuleView[] }) {
           <TableRow className="hover:bg-transparent">
             <TableHead className="w-10 pl-4">
               <Checkbox
-                checked={allSelected ? true : someSelected ? "indeterminate" : false}
+                checked={allSelected}
+                indeterminate={someSelected}
                 onCheckedChange={(v) => toggleAll(v === true)}
                 aria-label={t("rules.columns.selectAll")}
               />

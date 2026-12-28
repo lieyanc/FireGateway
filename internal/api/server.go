@@ -46,6 +46,7 @@ type Server struct {
 	boot   *config.Config // config the process started with, for restart detection
 	static *staticFS
 	srv    *http.Server
+	addr   net.Addr
 }
 
 // Start listens on the configured address and serves in the background.
@@ -58,6 +59,7 @@ func Start(d Deps) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.addr = ln.Addr()
 	s.srv = &http.Server{
 		Handler:           s.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -67,6 +69,14 @@ func Start(d Deps) (*Server, error) {
 	go s.srv.Serve(ln)
 	slog.Info("web UI and API started", "addr", "http://"+addr)
 	return s, nil
+}
+
+// Addr returns the bound listener address of the HTTP server.
+func (s *Server) Addr() net.Addr {
+	if s == nil {
+		return nil
+	}
+	return s.addr
 }
 
 func (s *Server) Close() error { return s.srv.Close() }

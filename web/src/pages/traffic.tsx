@@ -156,8 +156,17 @@ export default function TrafficPage() {
         actions={
           <>
             <Select
+              items={Object.fromEntries([
+                [ALL, t("traffic.allRules")],
+                ...(rules.data?.map((r) => [r.id, r.name || r.id] as const) ?? []),
+                ...(rule && rules.data && !ruleNames.has(rule)
+                  ? [[rule, rule] as const]
+                  : []),
+              ])}
               value={rule ?? ALL}
-              onValueChange={(v) => update("rule", v === ALL ? undefined : v)}
+              onValueChange={(v) =>
+                v && update("rule", v === ALL ? undefined : v)
+              }
             >
               <SelectTrigger className="w-full sm:w-52" aria-label={t("traffic.rule")}>
                 <SelectValue />

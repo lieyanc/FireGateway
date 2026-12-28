@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -28,16 +30,43 @@ import (
 	"github.com/lieyanc/FireGateway/web"
 )
 
-const summaryInterval = 5 * time.Minute
+const (
+	summaryInterval     = 5 * time.Minute
+	startupProbeTimeout = 3 * time.Second
+	confirmHealthyDelay = 3 * time.Second
+)
+
+// environmentError marks host-side startup failures (for example, a listen
+// address already bound by another process) that must not trigger OTA rollback.
+type environmentError struct{ err error }
+
+func (e environmentError) Error() string { return e.err.Error() }
+func (e environmentError) Unwrap() error { return e.err }
 
 func main() {
+	if err := run(); err != nil {
+		var envErr environmentError
+		if !errors.As(err, &envErr) {
+			if attempted, rollbackErr := updater.TryRollbackFailedStartup(); attempted {
+				slog.Error("startup failed after update; rollback failed", "err", err, "rollbackErr", rollbackErr)
+				os.Exit(1)
+			} else if rollbackErr != nil {
+				slog.Warn("failed to inspect update rollback state", "err", rollbackErr)
+			}
+		}
+		slog.Error("fatal startup error", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	cfgPath := flag.String("c", "config.json", "path to config file (created or completed from the default template)")
 	showVersion := flag.Bool("v", false, "print version and exit")
 	resetAuth := flag.Bool("reset-auth", false, "enable account recovery on this node, then exit; the next start prints a setup token that can create or reset an administrator")
 	flag.Parse()
 	if *showVersion {
 		fmt.Printf("FireGateway %s (commit %s, built %s)\n", version.Version, version.Commit, version.BuildTime)
-		return
+		return nil
 	}
 
 	start := time.Now()
@@ -45,21 +74,20 @@ func main() {
 	if err != nil {
 		slog.Error("configuration error", "configPath", *cfgPath, "err", err,
 			"suggestion", "fix the file, or remove it to start with defaults")
-		os.Exit(1)
+		return fmt.Errorf("configuration error: %w", err)
 	}
 	if *resetAuth {
 		if _, err := store.Update(func(c *config.Config) error { c.Auth.Recovery = true; return nil }); err != nil {
 			fmt.Fprintln(os.Stderr, "reset failed:", err)
-			os.Exit(1)
+			return environmentError{err}
 		}
 		fmt.Println("Account recovery enabled. Restart FireGateway, open the web UI and enter the setup token it logs to create or reset an administrator.")
-		return
+		return nil
 	}
 	cfg := store.Get()
 	logCloser, err := logx.Setup(cfg.Logging)
 	if err != nil {
-		slog.Error("failed to set up logging", "err", err)
-		os.Exit(1)
+		return fmt.Errorf("failed to set up logging: %w", err)
 	}
 	switch state {
 	case config.Created:
@@ -94,25 +122,40 @@ func main() {
 		if cfg.Cluster.Failover() {
 			client, err := ha.NewClient(*cfg.Cluster)
 			if err != nil {
-				slog.Error("cluster configuration error", "err", err)
-				os.Exit(1)
+				mgr.Stop()
+				if gostMgr != nil {
+					gostMgr.Shutdown()
+				}
+				return fmt.Errorf("cluster configuration error: %w", err)
 			}
 			upstream = client
 		}
 		peer, peerErr := ha.NewPeerClient(*cfg.Cluster, cfg.Node.ID)
 		if peerErr != nil {
-			slog.Error("peer configuration error", "err", peerErr)
-			os.Exit(1)
+			mgr.Stop()
+			if gostMgr != nil {
+				gostMgr.Shutdown()
+			}
+			return fmt.Errorf("peer configuration error: %w", peerErr)
 		}
 		cluster, err = ha.NewController(store, mgr, upstream, peer)
 		if err != nil {
-			slog.Error("cluster recovery failed", "err", err)
-			os.Exit(1)
+			mgr.Stop()
+			if gostMgr != nil {
+				gostMgr.Shutdown()
+			}
+			return fmt.Errorf("cluster recovery failed: %w", err)
 		}
 		cluster.SetUsage(usage)
 		if err = cluster.Listen(); err != nil {
-			slog.Error("cluster node link failed", "err", err)
-			os.Exit(1)
+			mgr.Stop()
+			if gostMgr != nil {
+				gostMgr.Shutdown()
+			}
+			if errors.Is(err, syscall.EADDRINUSE) {
+				return environmentError{fmt.Errorf("cluster node link failed: %w", err)}
+			}
+			return fmt.Errorf("cluster node link failed: %w", err)
 		}
 		go func() { defer close(clusterDone); cluster.Run(ctx) }()
 	} else {
@@ -194,8 +237,22 @@ func main() {
 			},
 		})
 		if err != nil {
+			if updater.HasPendingRollback() {
+				shutdown()
+				if errors.Is(err, syscall.EADDRINUSE) {
+					return environmentError{fmt.Errorf("failed to start web UI / API server: %w", err)}
+				}
+				return fmt.Errorf("failed to start web UI / API server: %w", err)
+			}
 			slog.Error("failed to start web UI / API server", "err", err)
 		} else {
+			probeCtx, probeCancel := context.WithTimeout(ctx, startupProbeTimeout)
+			probeErr := waitForHTTPReady(probeCtx, srv.Addr())
+			probeCancel()
+			if probeErr != nil {
+				shutdown()
+				return fmt.Errorf("startup HTTP health probe failed: %w", probeErr)
+			}
 			if tok := authSvc.SetupToken(); tok != "" {
 				url := "http://" + net.JoinHostPort(cfg.API.Host, strconv.Itoa(cfg.API.Port))
 				if store.Local().Auth.Recovery {
@@ -207,10 +264,23 @@ func main() {
 		}
 	}
 
+	// Confirm the updated binary is healthy only after startup probes pass and
+	// the process remains stable for confirmHealthyDelay (3s).
+	go func() {
+		timer := time.NewTimer(confirmHealthyDelay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			upd.ConfirmHealthy()
+		case <-ctx.Done():
+		}
+	}()
+
 	ticker := time.NewTicker(summaryInterval)
 	defer ticker.Stop()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sig)
 	for {
 		select {
 		case <-ticker.C:
@@ -233,7 +303,53 @@ func main() {
 			}
 			slog.Info("shutting down", "signal", s.String())
 			shutdown()
-			return
+			return nil
+		}
+	}
+}
+
+func probeURL(addr net.Addr) string {
+	host := addr.String()
+	if tcpAddr, ok := addr.(*net.TCPAddr); ok && tcpAddr.IP.IsUnspecified() {
+		loopback := "127.0.0.1"
+		if tcpAddr.IP.To4() == nil {
+			loopback = "::1"
+		}
+		host = net.JoinHostPort(loopback, strconv.Itoa(tcpAddr.Port))
+	}
+	return "http://" + host + "/api/version"
+}
+
+func waitForHTTPReady(ctx context.Context, addr net.Addr) error {
+	if addr == nil {
+		return errors.New("API listener address is nil")
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	target := probeURL(addr)
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
+	for {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return nil
+			}
+			lastErr = fmt.Errorf("probe %s returned HTTP %d", target, resp.StatusCode)
+		} else {
+			lastErr = err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(ctx.Err(), lastErr)
+		case <-ticker.C:
 		}
 	}
 }

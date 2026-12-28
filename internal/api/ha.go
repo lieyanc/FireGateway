@@ -110,5 +110,9 @@ func (s *Server) clusterSwitchover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) clusterSnapshot(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.Store.Rules().Snapshot())
+	snap := s.Store.Rules().Snapshot()
+	// Never expose session signing secrets, password hashes, or API token hashes
+	// over the management HTTP API.
+	snap.Access = nil
+	writeJSON(w, http.StatusOK, snap)
 }

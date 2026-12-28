@@ -35,30 +35,36 @@ export function RuleRowActions({ rule }: { rule: RuleView }) {
   return (
     <>
       <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-sm" aria-label={t("common.actions.more")}>
-            <MoreHorizontalIcon />
-          </Button>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("common.actions.more")}
+            />
+          }
+        >
+          <MoreHorizontalIcon />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-40">
           <DropdownMenuGroup>
-            <DropdownMenuItem asChild>
-              <Link to={`/rules/${encodeURIComponent(rule.id)}`}>
-                <EyeIcon />
-                {t("common.actions.view")}
-              </Link>
+            <DropdownMenuItem
+              render={<Link to={`/rules/${encodeURIComponent(rule.id)}`} />}
+            >
+              <EyeIcon />
+              {t("common.actions.view")}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => editor.edit(rule)}>
+            <DropdownMenuItem onClick={() => editor.edit(rule)}>
               <PencilIcon />
               {t("common.actions.edit")}
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => editor.duplicate(rule)}>
+            <DropdownMenuItem onClick={() => editor.duplicate(rule)}>
               <CopyPlusIcon />
               {t("common.actions.duplicate")}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={rule.status !== "active" || restart.isPending}
-              onSelect={() => restart.mutate(rule)}
+              onClick={() => restart.mutate(rule)}
             >
               <RotateCwIcon />
               {t("common.actions.restart")}
@@ -66,7 +72,10 @@ export function RuleRowActions({ rule }: { rule: RuleView }) {
           </DropdownMenuGroup>
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
-            <DropdownMenuItem variant="destructive" onSelect={() => setConfirming(true)}>
+            <DropdownMenuItem
+              variant="destructive"
+              onClick={() => setConfirming(true)}
+            >
               <Trash2Icon />
               {t("common.actions.delete")}
             </DropdownMenuItem>

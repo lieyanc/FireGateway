@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"sync"
 	"time"
 )
@@ -82,22 +81,13 @@ type UpdateConfig struct {
 	Repo          string `json:"repo"`
 }
 
-// Default returns the embedded template. The legacy API_HOST, API_PORT and
-// LOG_LEVEL environment variables override it, so they end up in files that
-// are created or completed while they are set.
+// Default returns the embedded template. Business configuration is strictly
+// file-driven (0-ENV): runtime settings live in config.json rather than
+// environment variables.
 func Default() *Config {
 	var c Config
 	if err := json.Unmarshal(template, &c); err != nil {
 		panic("config template: " + err.Error())
-	}
-	if v := os.Getenv("API_HOST"); v != "" {
-		c.API.Host = v
-	}
-	if p, err := strconv.Atoi(os.Getenv("API_PORT")); err == nil && p > 0 {
-		c.API.Port = p
-	}
-	if v := os.Getenv("LOG_LEVEL"); v != "" {
-		c.Logging.Level = v
 	}
 	return &c
 }

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # All branch builds publish the same rolling `dev` tag/release. Cancel an older
 # branch run before a newer one can overwrite it; tag releases remain isolated
@@ -26,7 +26,9 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       commit: ${{ steps.meta.outputs.commit }}
+      short_commit: ${{ steps.meta.outputs.short_commit }}
       build_time: ${{ steps.meta.outputs.build_time }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
     steps:
       - name: Resolve version metadata
         id: meta
@@ -36,21 +38,70 @@ jobs:
           BUILD_TIME="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             VERSION="${GITHUB_REF#refs/tags/}"
+            [[ "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+              echo "release tag must be canonical vMAJOR.MINOR.PATCH" >&2
+              exit 1
+            }
+            RELEASE_TAG="${VERSION}"
           elif [[ "${GITHUB_REF}" == refs/heads/master || "${GITHUB_REF}" == refs/heads/main ]]; then
             # dev-{run}-{date}-{sha} is parsed by internal/updater (parseDevTag).
             DATE="$(date -u +'%Y%m%d')"
             RUN_NUM="$(printf '%04d' "${GITHUB_RUN_NUMBER}")"
             VERSION="dev-${RUN_NUM}-${DATE}-${SHORT_SHA}"
+            RELEASE_TAG="dev"
           else
             VERSION="dev"
+            RELEASE_TAG=""
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "commit=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          echo "short_commit=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+  web:
+    name: Build Web UI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Typecheck
+        working-directory: web
+        run: npm run typecheck
+
+      - name: Lint
+        working-directory: web
+        run: npm run lint
+
+      - name: Build frontend
+        working-directory: web
+        run: npm run build
+
+      - name: Upload web bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 3
 
   test:
     name: Test
     runs-on: ubuntu-latest
+    needs:
+      - web
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,18 +111,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Fetch embedded web bundle
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      # The Go server embeds web/dist, so it must exist before vet/test.
-      - name: Build frontend
-        run: |
-          npm ci --prefix web
-          npm run --prefix web build
+          name: web-dist
+          path: web/dist
 
       - name: Go vet
         run: go vet ./...
@@ -84,6 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     needs:
       - meta
+      - web
       - test
     strategy:
       fail-fast: false
@@ -127,30 +172,24 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Fetch embedded web bundle
+        uses: actions/download-artifact@v4
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
-      - name: Build frontend
-        run: |
-          npm ci --prefix web
-          npm run --prefix web build
+          name: web-dist
+          path: web/dist
 
       - name: Build binary
         env:
           CGO_ENABLED: "0"
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
         run: |
           set -euo pipefail
           mkdir -p dist
 
-          VERSION="${{ needs.meta.outputs.version }}"
-          COMMIT="${{ needs.meta.outputs.commit }}"
-          BUILD_TIME="${{ needs.meta.outputs.build_time }}"
           PKG="github.com/lieyanc/FireGateway/internal/version"
 
           go build -trimpath \
@@ -171,12 +210,19 @@ jobs:
     needs:
       - meta
       - build
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -185,22 +231,30 @@ jobs:
           path: release
           merge-multiple: true
 
-      - name: Add version metadata
+      - name: Generate dev changelog before moving rolling tag
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
         run: |
-          set -euo pipefail
-          cat > release/version.json <<'EOF'
-          {
-            "version": "${{ needs.meta.outputs.version }}",
-            "commit": "${{ needs.meta.outputs.commit }}",
-            "build_time": "${{ needs.meta.outputs.build_time }}",
-            "tag": "dev"
-          }
-          EOF
+          go run ./scripts/release-notes \
+            -repo "$GITHUB_REPOSITORY" \
+            -channel dev \
+            -version "$VERSION" \
+            -commit "$COMMIT" \
+            -base refs/tags/dev \
+            -build-time "$BUILD_TIME" \
+            > release-notes.md
 
-      - name: Verify release asset set
+      - name: Generate SHA256SUMS, manifest, and optional Ed25519 signatures
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
         run: |
           set -euo pipefail
-          expected=(
+          EXPECTED_ASSETS=(
             firegateway-linux-amd64
             firegateway-linux-arm64
             firegateway-linux-riscv64
@@ -209,37 +263,119 @@ jobs:
             firegateway-windows-amd64.exe
             firegateway-windows-arm64.exe
           )
-          for binary in "${expected[@]}"; do
-            test -f "release/${binary}" || { echo "missing release/${binary}" >&2; exit 1; }
+          for NAME in "${EXPECTED_ASSETS[@]}"; do
+            test -f "release/${NAME}" || { echo "missing release/${NAME}" >&2; exit 1; }
           done
 
-      # Single manifest for every platform. Run inside release/ so the second
-      # column is the bare file name the updater matches exactly; the glob
-      # excludes version.json and SHA256SUMS itself.
-      - name: Generate SHA256SUMS
-        run: |
-          set -euo pipefail
-          cd release
-          sha256sum firegateway-* > SHA256SUMS
-          cat SHA256SUMS
+          # Single checksum manifest with exact bare filenames.
+          (cd release && sha256sum "${EXPECTED_ASSETS[@]}" > SHA256SUMS)
+          cat release/SHA256SUMS
 
-      - name: Refresh dev tag and prerelease
+          ASSETS='{}'
+          while read -r DIGEST FILE_NAME EXTRA; do
+            FILE_NAME="${FILE_NAME#\*}"
+            [[ "$DIGEST" =~ ^[0-9a-fA-F]{64}$ && -z "${EXTRA:-}" && -f "release/${FILE_NAME}" ]] || {
+              echo "invalid SHA256SUMS entry: ${DIGEST} ${FILE_NAME}" >&2
+              exit 1
+            }
+            printf '%s  %s\n' "$DIGEST" "release/${FILE_NAME}" | sha256sum --check --status
+            ASSETS="$(jq -cn --argjson assets "$ASSETS" --arg name "$FILE_NAME" --arg digest "${DIGEST,,}" '$assets + {($name):$digest}')"
+          done < release/SHA256SUMS
+
+          # TODO(ota-compat): keep top-level version/commit/build_time/tag fields
+          # intact and keep manifest well within 64 KiB so existing nodes upgrade cleanly.
+          jq -n \
+            --arg version "$VERSION" \
+            --arg commit "$COMMIT" \
+            --arg build_time "$BUILD_TIME" \
+            --arg tag "dev" \
+            --argjson assets "$ASSETS" \
+            --rawfile release_notes release-notes.md \
+            '{version:$version,commit:$commit,build_time:$build_time,tag:$tag,assets:$assets,release_notes:$release_notes}' \
+            > release/version.json
+
+          MANIFEST_SIZE="$(wc -c < release/version.json)"
+          if [[ "$MANIFEST_SIZE" -gt 65536 ]]; then
+            echo "version.json exceeds 64 KiB limit (${MANIFEST_SIZE} bytes)" >&2
+            exit 1
+          fi
+
+          EMBEDDED_PUBLIC_KEY="$(awk -F '"' '/signingPublicKeyHex =/{print $2; exit}' internal/updater/updater.go)"
+          VERIFY_ARGS=(-allow-unsigned)
+          VERIFY_KEY="$EMBEDDED_PUBLIC_KEY"
+          if [[ -n "${UPDATE_SIGNING_KEY:-}" ]]; then
+            DERIVED_PUBLIC_KEY="$(go run ./scripts/sign -pubkey)"
+            if [[ -n "$EMBEDDED_PUBLIC_KEY" && "$DERIVED_PUBLIC_KEY" != "$EMBEDDED_PUBLIC_KEY" ]]; then
+              echo "UPDATE_SIGNING_KEY does not match updater signingPublicKeyHex" >&2
+              exit 1
+            fi
+            VERIFY_KEY="$DERIVED_PUBLIC_KEY"
+            VERIFY_ARGS=()
+            go run ./scripts/sign release/SHA256SUMS release/version.json
+          else
+            echo "Publishing without Ed25519 signatures; clients will verify SHA256SUMS."
+          fi
+
+          for NAME in "${EXPECTED_ASSETS[@]}"; do
+            if [[ -n "$VERIFY_KEY" ]]; then
+              go run ./scripts/sign \
+                "${VERIFY_ARGS[@]}" \
+                -verify-public-key "$VERIFY_KEY" \
+                -verify-asset "$NAME" \
+                -expected-tag dev \
+                -expected-commit "$COMMIT" \
+                release/version.json release/SHA256SUMS
+            else
+              go run ./scripts/sign \
+                -allow-unsigned \
+                -verify-asset "$NAME" \
+                -expected-tag dev \
+                -expected-commit "$COMMIT" \
+                release/version.json release/SHA256SUMS
+            fi
+          done
+
+      - name: Refresh rolling dev release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
-          gh release delete dev --repo "${GITHUB_REPOSITORY}" --yes --cleanup-tag || true
           git tag -f dev "${GITHUB_SHA}"
           git push --force origin refs/tags/dev
-          # --latest=false keeps releases/latest pointing at the newest stable
-          # release, which the updater's stable channel resolves through.
-          gh release create dev release/* \
-            --repo "${GITHUB_REPOSITORY}" \
-            --title "Dev Build #${GITHUB_RUN_NUMBER} (${{ needs.meta.outputs.commit }})" \
-            --notes "Dev build for ${GITHUB_SHA}" \
-            --prerelease \
-            --target "${GITHUB_SHA}" \
-            --latest=false
+          if gh release view dev --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            PREVIOUS_ASSETS="$(gh release view dev --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name | select(startswith("firegateway-") or endswith(".sig"))')"
+            while IFS= read -r NAME; do
+              if [[ -n "$NAME" && ! -f "release/${NAME}" ]]; then
+                gh release delete-asset dev "$NAME" --yes --repo "${GITHUB_REPOSITORY}"
+              fi
+            done <<< "$PREVIOUS_ASSETS"
+            gh release upload dev release/firegateway-* release/SHA256SUMS --clobber --repo "${GITHUB_REPOSITORY}"
+            if [[ -f release/SHA256SUMS.sig ]]; then
+              gh release upload dev release/SHA256SUMS.sig --clobber --repo "${GITHUB_REPOSITORY}"
+            fi
+            if [[ -f release/version.json.sig ]]; then
+              gh release upload dev release/version.json.sig --clobber --repo "${GITHUB_REPOSITORY}"
+            fi
+            # Upload version.json last so clients never see a manifest pointing at old binaries.
+            gh release upload dev release/version.json --clobber --repo "${GITHUB_REPOSITORY}"
+            gh release edit dev \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Dev Build · ${VERSION}" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}" \
+              --latest=false
+          else
+            # --latest=false keeps releases/latest pointing at the newest stable release.
+            gh release create dev release/* \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Dev Build · ${VERSION}" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --target "${GITHUB_SHA}" \
+              --latest=false
+          fi
 
   release-prod:
     name: Publish Prod Release
@@ -248,7 +384,19 @@ jobs:
       - meta
       - build
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
@@ -256,22 +404,32 @@ jobs:
           path: release
           merge-multiple: true
 
-      - name: Add version metadata
+      - name: Generate release changelog
+        env:
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
         run: |
-          set -euo pipefail
-          cat > release/version.json <<'EOF'
-          {
-            "version": "${{ needs.meta.outputs.version }}",
-            "commit": "${{ needs.meta.outputs.commit }}",
-            "build_time": "${{ needs.meta.outputs.build_time }}",
-            "tag": "${{ github.ref_name }}"
-          }
-          EOF
+          PREV_TAG="$(git describe --tags --abbrev=0 --match 'v*' "${GITHUB_SHA}^" 2>/dev/null || true)"
+          go run ./scripts/release-notes \
+            -repo "$GITHUB_REPOSITORY" \
+            -channel stable \
+            -version "$VERSION" \
+            -commit "$COMMIT" \
+            -base "$PREV_TAG" \
+            -build-time "$BUILD_TIME" \
+            > release-notes.md
 
-      - name: Verify release asset set
+      - name: Generate SHA256SUMS, manifest, and optional Ed25519 signatures
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          COMMIT: ${{ needs.meta.outputs.commit }}
+          BUILD_TIME: ${{ needs.meta.outputs.build_time }}
+          RELEASE_TAG: ${{ needs.meta.outputs.release_tag }}
         run: |
           set -euo pipefail
-          expected=(
+          EXPECTED_ASSETS=(
             firegateway-linux-amd64
             firegateway-linux-arm64
             firegateway-linux-riscv64
@@ -280,29 +438,88 @@ jobs:
             firegateway-windows-amd64.exe
             firegateway-windows-arm64.exe
           )
-          for binary in "${expected[@]}"; do
-            test -f "release/${binary}" || { echo "missing release/${binary}" >&2; exit 1; }
+          for NAME in "${EXPECTED_ASSETS[@]}"; do
+            test -f "release/${NAME}" || { echo "missing release/${NAME}" >&2; exit 1; }
           done
 
-      - name: Generate SHA256SUMS
-        run: |
-          set -euo pipefail
-          cd release
-          sha256sum firegateway-* > SHA256SUMS
-          cat SHA256SUMS
+          (cd release && sha256sum "${EXPECTED_ASSETS[@]}" > SHA256SUMS)
+          cat release/SHA256SUMS
+
+          ASSETS='{}'
+          while read -r DIGEST FILE_NAME EXTRA; do
+            FILE_NAME="${FILE_NAME#\*}"
+            [[ "$DIGEST" =~ ^[0-9a-fA-F]{64}$ && -z "${EXTRA:-}" && -f "release/${FILE_NAME}" ]] || {
+              echo "invalid SHA256SUMS entry: ${DIGEST} ${FILE_NAME}" >&2
+              exit 1
+            }
+            printf '%s  %s\n' "$DIGEST" "release/${FILE_NAME}" | sha256sum --check --status
+            ASSETS="$(jq -cn --argjson assets "$ASSETS" --arg name "$FILE_NAME" --arg digest "${DIGEST,,}" '$assets + {($name):$digest}')"
+          done < release/SHA256SUMS
+
+          # TODO(ota-compat): keep top-level version/commit/build_time/tag fields
+          # intact and keep manifest well within 64 KiB so existing nodes upgrade cleanly.
+          jq -n \
+            --arg version "$VERSION" \
+            --arg commit "$COMMIT" \
+            --arg build_time "$BUILD_TIME" \
+            --arg tag "$RELEASE_TAG" \
+            --argjson assets "$ASSETS" \
+            --rawfile release_notes release-notes.md \
+            '{version:$version,commit:$commit,build_time:$build_time,tag:$tag,assets:$assets,release_notes:$release_notes}' \
+            > release/version.json
+
+          MANIFEST_SIZE="$(wc -c < release/version.json)"
+          if [[ "$MANIFEST_SIZE" -gt 65536 ]]; then
+            echo "version.json exceeds 64 KiB limit (${MANIFEST_SIZE} bytes)" >&2
+            exit 1
+          fi
+
+          EMBEDDED_PUBLIC_KEY="$(awk -F '"' '/signingPublicKeyHex =/{print $2; exit}' internal/updater/updater.go)"
+          VERIFY_ARGS=(-allow-unsigned)
+          VERIFY_KEY="$EMBEDDED_PUBLIC_KEY"
+          if [[ -n "${UPDATE_SIGNING_KEY:-}" ]]; then
+            DERIVED_PUBLIC_KEY="$(go run ./scripts/sign -pubkey)"
+            if [[ -n "$EMBEDDED_PUBLIC_KEY" && "$DERIVED_PUBLIC_KEY" != "$EMBEDDED_PUBLIC_KEY" ]]; then
+              echo "UPDATE_SIGNING_KEY does not match updater signingPublicKeyHex" >&2
+              exit 1
+            fi
+            VERIFY_KEY="$DERIVED_PUBLIC_KEY"
+            VERIFY_ARGS=()
+            go run ./scripts/sign release/SHA256SUMS release/version.json
+          else
+            echo "Publishing without Ed25519 signatures; clients will verify SHA256SUMS."
+          fi
+
+          for NAME in "${EXPECTED_ASSETS[@]}"; do
+            if [[ -n "$VERIFY_KEY" ]]; then
+              go run ./scripts/sign \
+                "${VERIFY_ARGS[@]}" \
+                -verify-public-key "$VERIFY_KEY" \
+                -verify-asset "$NAME" \
+                -expected-tag "$RELEASE_TAG" \
+                release/version.json release/SHA256SUMS
+            else
+              go run ./scripts/sign \
+                -allow-unsigned \
+                -verify-asset "$NAME" \
+                -expected-tag "$RELEASE_TAG" \
+                release/version.json release/SHA256SUMS
+            fi
+          done
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: Release ${{ github.ref_name }}
+          tag_name: ${{ needs.meta.outputs.release_tag }}
+          name: Release ${{ needs.meta.outputs.version }}
           prerelease: false
-          generate_release_notes: true
+          body_path: release-notes.md
           make_latest: true
+          fail_on_unmatched_files: true
           files: release/*
 
   cleanup-artifacts:
-    name: Clean Up Old Artifacts
+    name: Keep Artifacts From Latest 3 Runs
     needs:
       - build
       - release-dev
@@ -313,34 +530,57 @@ jobs:
       actions: write
       contents: read
     steps:
-      - name: Delete artifacts from previous runs
+      - name: Delete artifacts from older runs
         uses: actions/github-script@v7
         with:
           script: |
             const { owner, repo } = context.repo;
+            const { data: current } = await github.rest.actions.getWorkflowRun({
+              owner,
+              repo,
+              run_id: context.runId,
+            });
             const artifacts = await github.paginate(
               github.rest.actions.listArtifactsForRepo,
               { owner, repo, per_page: 100 },
             );
 
-            const runStatus = new Map();
+            const byRun = new Map();
             for (const artifact of artifacts) {
               const runId = artifact.workflow_run?.id;
-              if (!runId || runId === context.runId) continue;
-              if (!runStatus.has(runId)) {
-                const { data: run } = await github.rest.actions.getWorkflowRun({
-                  owner,
-                  repo,
-                  run_id: runId,
-                });
-                runStatus.set(runId, run.status);
-              }
-              // Never delete an artifact that another queued/in-progress run
-              // may still need for its release job.
-              if (runStatus.get(runId) !== 'completed') continue;
-              await github.rest.actions.deleteArtifact({
+              if (!runId || artifact.expired) continue;
+              if (!byRun.has(runId)) byRun.set(runId, []);
+              byRun.get(runId).push(artifact);
+            }
+
+            const candidates = [];
+            for (const runId of byRun.keys()) {
+              const run = runId === current.id ? current : (
+                await github.rest.actions.getWorkflowRun({ owner, repo, run_id: runId })
+              ).data;
+              if (run.workflow_id !== current.workflow_id) continue;
+              if (run.id !== current.id && run.status !== 'completed') continue;
+              candidates.push(run);
+            }
+
+            candidates.sort((a, b) => b.run_number - a.run_number);
+            for (const run of candidates.slice(3)) {
+              const { data: latest } = await github.rest.actions.getWorkflowRun({
                 owner,
                 repo,
-                artifact_id: artifact.id,
+                run_id: run.id,
               });
+              if (latest.id !== current.id && latest.status !== 'completed') continue;
+              if (latest.run_attempt !== run.run_attempt) continue;
+              for (const artifact of byRun.get(run.id)) {
+                try {
+                  await github.rest.actions.deleteArtifact({
+                    owner,
+                    repo,
+                    artifact_id: artifact.id,
+                  });
+                } catch (error) {
+                  if (error.status !== 404) throw error;
+                }
+              }
             }

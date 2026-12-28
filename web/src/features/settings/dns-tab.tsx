@@ -202,10 +202,10 @@ function DnsRow({
       <TableCell className="align-top">
         {isSet(entry.resolvedAt) ? (
           <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="text-muted-foreground">
-                {fmt.relative(entry.resolvedAt, now)}
-              </span>
+            <TooltipTrigger
+              render={<span className="text-muted-foreground" />}
+            >
+              {fmt.relative(entry.resolvedAt, now)}
             </TooltipTrigger>
             <TooltipContent>
               <div>{fmt.dateTime(entry.resolvedAt)}</div>
@@ -224,16 +224,18 @@ function DnsRow({
       </TableCell>
       <TableCell className="text-right align-top">
         <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              disabled={disabled}
-              onClick={onRefresh}
-              aria-label={t("settings.dns.refresh")}
-            >
-              {refreshing ? <Spinner /> : <RefreshCwIcon />}
-            </Button>
+          <TooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                disabled={disabled}
+                onClick={onRefresh}
+                aria-label={t("settings.dns.refresh")}
+              />
+            }
+          >
+            {refreshing ? <Spinner /> : <RefreshCwIcon />}
           </TooltipTrigger>
           <TooltipContent>{t("settings.dns.refresh")}</TooltipContent>
         </Tooltip>
@@ -253,10 +255,10 @@ function DnsStatus({ entry }: { entry: DnsEntry }) {
   const stale = entry.addrs.length > 0
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge variant={stale ? "warning" : "destructive"}>
-          {stale ? t("settings.dns.status.stale") : t("settings.dns.status.failed")}
-        </Badge>
+      <TooltipTrigger
+        render={<Badge variant={stale ? "warning" : "destructive"} />}
+      >
+        {stale ? t("settings.dns.status.stale") : t("settings.dns.status.failed")}
       </TooltipTrigger>
       <TooltipContent className="max-w-80 break-words">
         {stale ? t("settings.dns.staleHint", { error: entry.error }) : entry.error}

@@ -280,9 +280,13 @@ function ConnectionForm({ info }: { info: ClusterConnectionInfo }) {
                         {t("connection.mode")}
                       </FieldLabel>
                       <Select
+                        items={Object.fromEntries(
+                          MODES.map((mode) => [mode, t(`connection.mode_${mode}`)])
+                        )}
                         value={draft.mode}
                         disabled={busy}
                         onValueChange={(value) => {
+                          if (!value) return
                           setDraft((current) => ({
                             ...current,
                             mode: value as ClusterMode,

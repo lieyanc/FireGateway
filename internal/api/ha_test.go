@@ -68,4 +68,9 @@ func TestNodeAliasesAPIAndReadiness(t *testing.T) {
 	if code, _ := h.do(t, "POST", "/api/cluster/switchover", `{"target":"a"}`); code != 400 {
 		t.Fatal("switchover without a cluster")
 	}
+	if code, snap := h.do(t, "GET", "/api/cluster/snapshot", ""); code != 200 {
+		t.Fatalf("cluster snapshot: %d %v", code, snap)
+	} else if _, hasAccess := snap["access"]; hasAccess {
+		t.Fatalf("cluster snapshot leaked access credentials: %v", snap)
+	}
 }

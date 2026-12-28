@@ -2,7 +2,11 @@ package updater
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -518,8 +522,14 @@ func TestForceApplySkipsOrInterruptsIdleWait(t *testing.T) {
 			u := testUpdater(Config{}, t.TempDir())
 			u.bgCtx = ctx
 			u.status.State = "ready"
-			u.pendingBinaryPath = filepath.Join(t.TempDir(), "new-binary")
+			pendingFile := filepath.Join(t.TempDir(), "new-binary")
+			pendingData := []byte("verified-force-binary")
+			if err := os.WriteFile(pendingFile, pendingData, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			u.pendingBinaryPath = pendingFile
 			u.pendingTag = "dev"
+			u.pendingHash = hexSum(pendingData)
 			busyChecked := make(chan struct{}, 1)
 			u.hooks.IsBusy = func() bool {
 				select {
@@ -610,12 +620,269 @@ func TestNormalizeConfigDefaults(t *testing.T) {
 		t.Fatalf("unexpected normalization: %+v", got)
 	}
 	got = normalizeConfig(Config{})
-	want := Config{Channel: "stable", CheckInterval: 3600, Source: SourceGitHub, ProxyBaseURL: "https://dl.repo.chycloud.top", Repo: "lieyanc/FireGateway"}
+	want := Config{Channel: "stable", CheckInterval: 3600, Source: SourceGitHub, ProxyBaseURL: "", Repo: "lieyanc/FireGateway"}
 	if got != want {
 		t.Fatalf("normalizeConfig(Config{}) = %+v, want %+v", got, want)
 	}
 	if got := normalizeConfig(Config{Channel: "nightly"}).Channel; got != "dev" {
 		t.Fatalf("unknown channel normalized to %q, want dev", got)
+	}
+	if _, err := testUpdater(Config{Source: SourceProxy, ProxyBaseURL: "", Repo: "owner/repo"}, "").CheckOnly(context.Background()); err == nil {
+		t.Fatal("expected error when source=proxy with empty proxyBaseUrl")
+	}
+}
+
+func TestOptionalEd25519Signatures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	target := targetName()
+	binary := []byte("signed release binary")
+	sums := sha256SumsBody(map[string]string{target: hexSum(binary)})
+	metadata, _ := json.Marshal(releaseVersionInfo{
+		Version:      "v1.5.0",
+		Commit:       strings.Repeat("a", 40),
+		Tag:          "v1.5.0",
+		Assets:       map[string]string{target: hexSum(binary)},
+		ReleaseNotes: "## Release v1.5.0\n\n- feat: signed",
+	})
+	signBytes := func(data []byte) []byte {
+		return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, data)) + "\n")
+	}
+
+	cases := []struct {
+		name      string
+		verSig    []byte
+		verStatus int
+		sumSig    []byte
+		sumStatus int
+		wantErr   string
+	}{
+		{
+			name:      "valid signatures pass",
+			verSig:    signBytes(metadata),
+			verStatus: http.StatusOK,
+			sumSig:    signBytes(sums),
+			sumStatus: http.StatusOK,
+		},
+		{
+			name:      "missing signatures (404) degrade to mandatory SHA-256",
+			verStatus: http.StatusNotFound,
+			sumStatus: http.StatusNotFound,
+		},
+		{
+			name:      "bad version.json.sig hard rejected",
+			verSig:    []byte(base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))),
+			verStatus: http.StatusOK,
+			sumStatus: http.StatusNotFound,
+			wantErr:   "signature verification failed",
+		},
+		{
+			name:      "bad SHA256SUMS.sig hard rejected",
+			verSig:    signBytes(metadata),
+			verStatus: http.StatusOK,
+			sumSig:    []byte(base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))),
+			sumStatus: http.StatusOK,
+			wantErr:   "signature verification failed",
+		},
+		{
+			name:      "500 on version.json.sig hard rejected",
+			verStatus: http.StatusInternalServerError,
+			sumStatus: http.StatusNotFound,
+			wantErr:   "status 500",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestVersion(t, "v1.0.0", "")
+			setTestSigningPublicKey(t, pubHex)
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/owner/repo/releases/latest/download/version.json":
+					_, _ = w.Write(metadata)
+				case "/owner/repo/releases/download/v1.5.0/version.json.sig":
+					w.WriteHeader(tc.verStatus)
+					_, _ = w.Write(tc.verSig)
+				case "/owner/repo/releases/download/v1.5.0/" + target:
+					_, _ = w.Write(binary)
+				case "/owner/repo/releases/download/v1.5.0/" + SHA256SUMSName:
+					_, _ = w.Write(sums)
+				case "/owner/repo/releases/download/v1.5.0/" + SHA256SUMSName + ".sig":
+					w.WriteHeader(tc.sumStatus)
+					_, _ = w.Write(tc.sumSig)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			setTestGitHubBaseURL(t, server.URL)
+
+			var reachedBeforeExec bool
+			u := testUpdater(Config{Channel: "stable", Repo: "owner/repo"}, t.TempDir())
+			u.hooks.BeforeExec = func(string) error {
+				reachedBeforeExec = true
+				return fmt.Errorf("test stops before exec")
+			}
+			u.performUpdate(context.Background())
+
+			status := u.Status()
+			if tc.wantErr != "" {
+				if reachedBeforeExec {
+					t.Fatal("invalid signature reached BeforeExec")
+				}
+				if status.State != "failed" || !strings.Contains(status.Error, tc.wantErr) {
+					t.Fatalf("status = %+v, want error containing %q", status, tc.wantErr)
+				}
+				return
+			}
+			if !reachedBeforeExec {
+				t.Fatalf("expected verified update to reach BeforeExec, got %+v", status)
+			}
+			if status.ReleaseNotes != "## Release v1.5.0\n\n- feat: signed" {
+				t.Fatalf("release notes = %q", status.ReleaseNotes)
+			}
+		})
+	}
+}
+
+func TestAntiTOCTOURejectsTamperedPendingBinaryBeforeExec(t *testing.T) {
+	dir := t.TempDir()
+	pending := filepath.Join(dir, "firegateway-new")
+	original := []byte("original verified binary")
+	if err := os.WriteFile(pending, original, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expectedHash := hexSum(original)
+
+	// Simulate post-download tampering before apply.
+	if err := os.WriteFile(pending, []byte("tampered binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	var beforeExecCalled bool
+	u := testUpdater(Config{}, dir)
+	u.hooks.BeforeExec = func(string) error {
+		beforeExecCalled = true
+		return nil
+	}
+
+	err := u.applyUpdate(pending, "v1.5.0", expectedHash)
+	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch error, got %v", err)
+	}
+	if beforeExecCalled {
+		t.Fatal("BeforeExec must not run when staged binary fails TOCTOU check")
+	}
+}
+
+func TestLegacyPerFileSHA256FallbackOn404(t *testing.T) {
+	setTestVersion(t, "v1.0.0", "")
+	target := targetName()
+	binary := []byte("legacy binary")
+	metadata, _ := json.Marshal(releaseVersionInfo{Version: "v1.4.0", Commit: "bbbbbbb", Tag: "v1.4.0"})
+	legacySum := []byte(fmt.Sprintf("%s  %s\n", hexSum(binary), target))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/latest/download/version.json":
+			_, _ = w.Write(metadata)
+		case "/owner/repo/releases/download/v1.4.0/" + target:
+			_, _ = w.Write(binary)
+		case "/owner/repo/releases/download/v1.4.0/" + SHA256SUMSName:
+			http.NotFound(w, r)
+		case "/owner/repo/releases/download/v1.4.0/" + target + ".sha256":
+			_, _ = w.Write(legacySum)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	setTestGitHubBaseURL(t, server.URL)
+
+	var reachedBeforeExec bool
+	u := testUpdater(Config{Channel: "stable", Repo: "owner/repo"}, t.TempDir())
+	u.hooks.BeforeExec = func(string) error {
+		reachedBeforeExec = true
+		return fmt.Errorf("test stops before exec")
+	}
+	u.performUpdate(context.Background())
+	if !reachedBeforeExec {
+		t.Fatalf("expected legacy .sha256 fallback to succeed and reach BeforeExec, got %+v", u.Status())
+	}
+}
+
+func TestManifestAssetsMismatchRejected(t *testing.T) {
+	setTestVersion(t, "v1.0.0", "")
+	target := targetName()
+	binary := []byte("real binary")
+	metadata, _ := json.Marshal(releaseVersionInfo{
+		Version: "v1.4.0",
+		Commit:  strings.Repeat("b", 40),
+		Tag:     "v1.4.0",
+		Assets:  map[string]string{target: hexSum([]byte("different binary"))},
+	})
+	sums := sha256SumsBody(map[string]string{target: hexSum(binary)})
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/owner/repo/releases/latest/download/version.json":
+			_, _ = w.Write(metadata)
+		case "/owner/repo/releases/download/v1.4.0/" + target:
+			_, _ = w.Write(binary)
+		case "/owner/repo/releases/download/v1.4.0/" + SHA256SUMSName:
+			_, _ = w.Write(sums)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	setTestGitHubBaseURL(t, server.URL)
+
+	u := testUpdater(Config{Channel: "stable", Repo: "owner/repo"}, t.TempDir())
+	u.performUpdate(context.Background())
+	if s := u.Status(); s.State != "failed" || !strings.Contains(s.Error, "version.json") {
+		t.Fatalf("expected version.json/SHA256SUMS mismatch error, got %+v", s)
+	}
+}
+
+func TestProxyPrefersManifestReleaseNotes(t *testing.T) {
+	setTestVersion(t, "dev-0001-20260401-aaaaaaa", "aaaaaaa")
+	versionJSON, _ := json.Marshal(releaseVersionInfo{
+		Version:      "dev-0002-20260402-bbbbbbb",
+		Commit:       strings.Repeat("b", 40),
+		Tag:          "dev",
+		ReleaseNotes: "## Development build\n\nManifest notes",
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/releases/owner/repo/dev":
+			_ = json.NewEncoder(w).Encode(releaseInfo{
+				TagName:    "dev",
+				Prerelease: true,
+				Body:       "Stale proxy body",
+				Assets: []assetInfo{{
+					Name:               "version.json",
+					BrowserDownloadURL: "https://github.com/owner/repo/releases/download/dev/version.json",
+				}},
+			})
+		case "/download/owner/repo/dev/version.json":
+			_, _ = w.Write(versionJSON)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	res, err := testUpdater(Config{Channel: "dev", Source: SourceProxy, ProxyBaseURL: server.URL, Repo: "owner/repo"}, "").CheckOnly(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ReleaseNotes != "## Development build\n\nManifest notes" {
+		t.Fatalf("expected manifest release notes to override proxy body, got %q", res.ReleaseNotes)
 	}
 }
 
@@ -640,9 +907,25 @@ func TestIsNewerVersionComparison(t *testing.T) {
 		want          bool
 	}{
 		{"dev", "", releaseInfo{TagName: "v0.0.1"}, "stable", true},
+		{"dev", "", releaseInfo{TagName: "not-a-semver"}, "stable", false},
 		{"v1.2.3", "", releaseInfo{TagName: "v1.10.0"}, "stable", true},
 		{"v1.10.0", "", releaseInfo{TagName: "v1.9.9"}, "stable", false},
 		{"v1.2.3", "", releaseInfo{TagName: "v1.2.3"}, "stable", false},
+		// Strict SemVer prerelease and build metadata semantics.
+		{"v1.2.3-rc.1", "", releaseInfo{TagName: "v1.2.3"}, "stable", true},
+		{"v1.2.3", "", releaseInfo{TagName: "v1.2.3-rc.1"}, "stable", false},
+		{"v1.2.3-rc.2", "", releaseInfo{TagName: "v1.2.3-rc.10"}, "stable", true},
+		{"v1.2.3+build1", "", releaseInfo{TagName: "v1.2.3+build2"}, "stable", false},
+		// Strict SemVer rejects malformed versions instead of coercing them to 0.
+		{"v1.0.0", "", releaseInfo{TagName: "v2.bad.0"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v2.0"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v2.0.0.1"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v02.0.0"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v2.0.0-"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v2.0.0+"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "v2.0.0-01"}, "stable", false},
+		{"v1.0.0", "", releaseInfo{TagName: "garbage"}, "stable", false},
+		{"garbage", "", releaseInfo{TagName: "v1.0.0"}, "stable", false},
 		// Dev fallback on run numbers when commits are unknown.
 		{"dev-0010-20260101-aaaaaaa", "unknown", releaseInfo{TagName: "dev", Version: "dev-0011-20260102-bbbbbbb"}, "dev", true},
 		{"dev-0010-20260101-aaaaaaa", "unknown", releaseInfo{TagName: "dev", Version: "dev-0009-20260102-bbbbbbb"}, "dev", false},
@@ -671,6 +954,13 @@ func setTestGitHubBaseURL(t *testing.T, url string) {
 	original := githubBaseURL
 	githubBaseURL = url
 	t.Cleanup(func() { githubBaseURL = original })
+}
+
+func setTestSigningPublicKey(t *testing.T, pubHex string) {
+	t.Helper()
+	original := signingPublicKeyHex
+	signingPublicKeyHex = pubHex
+	t.Cleanup(func() { signingPublicKeyHex = original })
 }
 
 func testUpdater(cfg Config, dataDir string) *Updater {

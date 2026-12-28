@@ -393,8 +393,12 @@ function OverviewConfigForm({
             <div className="space-y-1.5 sm:col-span-3">
               <Label>{t("gost.overview.modeLabel")}</Label>
               <Select
+                items={{
+                  mtls: t("gost.overview.modeMtls"),
+                  tls: t("gost.overview.modeTls"),
+                }}
                 value={mode}
-                onValueChange={(v) => setMode(v as GostMode)}
+                onValueChange={(v) => v && setMode(v as GostMode)}
               >
                 <SelectTrigger>
                   <SelectValue />

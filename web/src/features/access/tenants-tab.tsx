@@ -227,11 +227,9 @@ function TenantRow({
             <span className="max-w-48 truncate font-medium">{tenant.name || tenant.id}</span>
             {tenant.suspended && (
               <Tooltip>
-                <TooltipTrigger asChild>
-                  <Badge variant="warning">
-                    <CirclePauseIcon data-icon="inline-start" />
-                    {t("access.tenants.suspended")}
-                  </Badge>
+                <TooltipTrigger render={<Badge variant="warning" />}>
+                  <CirclePauseIcon data-icon="inline-start" />
+                  {t("access.tenants.suspended")}
                 </TooltipTrigger>
                 <TooltipContent className="max-w-64">
                   {t("access.tenants.suspendedHint")}
@@ -247,8 +245,12 @@ function TenantRow({
       <TableCell>
         {ports ? (
           <Tooltip>
-            <TooltipTrigger asChild>
-              <span className="block max-w-48 truncate font-mono text-xs">{ports}</span>
+            <TooltipTrigger
+              render={
+                <span className="block max-w-48 truncate font-mono text-xs" />
+              }
+            >
+              {ports}
             </TooltipTrigger>
             <TooltipContent className="max-w-80 font-mono break-words">{ports}</TooltipContent>
           </Tooltip>
@@ -265,28 +267,26 @@ function TenantRow({
       <TableCell className="text-right tabular-nums">{fmt.number(tenant.users)}</TableCell>
       <TableCell className="min-w-40">
         <Tooltip>
-          <TooltipTrigger asChild>
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs tabular-nums">
-                {limit > 0
-                  ? t("access.tenants.usageOf", {
-                      used: fmt.bytes(tenant.usage.bytes),
-                      quota: fmt.bytes(limit),
-                    })
-                  : fmt.bytes(tenant.usage.bytes)}
-              </span>
-              {limit > 0 && (
-                <Progress
-                  value={ratio * 100}
-                  aria-label={t("access.tenants.columns.usage")}
-                  className={cn(
-                    ratio >= 1 || tenant.suspended
-                      ? "*:data-[slot=progress-indicator]:bg-destructive"
-                      : ratio >= 0.8 && "*:data-[slot=progress-indicator]:bg-warning"
-                  )}
-                />
-              )}
-            </div>
+          <TooltipTrigger render={<div className="flex flex-col gap-1.5" />}>
+            <span className="text-xs tabular-nums">
+              {limit > 0
+                ? t("access.tenants.usageOf", {
+                    used: fmt.bytes(tenant.usage.bytes),
+                    quota: fmt.bytes(limit),
+                  })
+                : fmt.bytes(tenant.usage.bytes)}
+            </span>
+            {limit > 0 && (
+              <Progress
+                value={ratio * 100}
+                aria-label={t("access.tenants.columns.usage")}
+                className={cn(
+                  ratio >= 1 || tenant.suspended
+                    ? "**:data-[slot=progress-indicator]:bg-destructive"
+                    : ratio >= 0.8 && "**:data-[slot=progress-indicator]:bg-warning"
+                )}
+              />
+            )}
           </TooltipTrigger>
           <TooltipContent>
             {t("access.tenants.usageSince", { date: fmt.dateTime(tenant.usage.since) })}
@@ -295,25 +295,31 @@ function TenantRow({
       </TableCell>
       <TableCell className="text-right">
         <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label={t("common.actions.more")}>
-              <MoreHorizontalIcon />
-            </Button>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("common.actions.more")}
+              />
+            }
+          >
+            <MoreHorizontalIcon />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-40">
             <DropdownMenuGroup>
-              <DropdownMenuItem onSelect={onEdit}>
+              <DropdownMenuItem onClick={onEdit}>
                 <PencilIcon />
                 {t("common.actions.edit")}
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onResetUsage}>
+              <DropdownMenuItem onClick={onResetUsage}>
                 <RotateCcwIcon />
                 {t("access.tenants.resetUsage")}
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+              <DropdownMenuItem variant="destructive" onClick={onDelete}>
                 <Trash2Icon />
                 {t("common.actions.delete")}
               </DropdownMenuItem>

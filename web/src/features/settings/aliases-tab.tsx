@@ -274,32 +274,32 @@ function AliasTable({
             </TableCell>
             <TableCell className="text-right align-top whitespace-nowrap">
               <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("aliases.edit")}
-                    onClick={() => onEdit(alias)}
-                  >
-                    <PencilIcon />
-                  </Button>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={t("aliases.edit")}
+                      onClick={() => onEdit(alias)}
+                    />
+                  }
+                >
+                  <PencilIcon />
                 </TooltipTrigger>
                 <TooltipContent>{t("aliases.edit")}</TooltipContent>
               </Tooltip>
               <Tooltip>
-                <TooltipTrigger asChild>
+                <TooltipTrigger render={<span className="inline-flex" />}>
                   {/* A disabled button fires no pointer events; the span keeps the tooltip. */}
-                  <span className="inline-flex">
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("aliases.delete")}
-                      disabled={Boolean(alias.usedBy)}
-                      onClick={() => onDelete(alias)}
-                    >
-                      <Trash2Icon />
-                    </Button>
-                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("aliases.delete")}
+                    disabled={Boolean(alias.usedBy)}
+                    onClick={() => onDelete(alias)}
+                  >
+                    <Trash2Icon />
+                  </Button>
                 </TooltipTrigger>
                 <TooltipContent className="max-w-80 break-words">
                   {alias.usedBy
@@ -575,10 +575,16 @@ function AliasDialog({
             </Field>
           </FieldGroup>
           <DialogFooter>
-            <DialogClose asChild>
-              <Button type="button" variant="outline" disabled={isSubmitting}>
-                {t("common.actions.cancel")}
-              </Button>
+            <DialogClose
+              render={
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSubmitting}
+                />
+              }
+            >
+              {t("common.actions.cancel")}
             </DialogClose>
             <Button type="submit" disabled={isSubmitting}>
               {isSubmitting && <Spinner data-icon="inline-start" />}

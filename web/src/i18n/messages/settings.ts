@@ -163,6 +163,13 @@ export const settings = defineMessages({
       available: "Version {version} is available.",
       prerelease: "Pre-release",
       releaseNotes: "Release notes",
+      releaseNotesDescription: "Commit summaries for this release.",
+      confirmTitle: "Install software update?",
+      confirmDescription:
+        "FireGateway will download/install {version} and restart once active connections drain (up to 10 minutes).",
+      forceConfirmTitle: "Force install software update now?",
+      forceConfirmDescription:
+        "This skips waiting for active connections and restarts FireGateway immediately, interrupting live traffic.",
       downloading: "Downloading… {percent}%",
       progress: "{percent}%",
       readyHint: "The update has been downloaded and is ready to install.",
@@ -392,6 +399,13 @@ export const settings = defineMessages({
       available: "发现新版本 {version}。",
       prerelease: "预发布",
       releaseNotes: "更新说明",
+      releaseNotesDescription: "本次发布包含的提交摘要。",
+      confirmTitle: "确认安装软件更新？",
+      confirmDescription:
+        "FireGateway 将安装 {version} 并在活动连接自然结束后（最多等待 10 分钟）重启。",
+      forceConfirmTitle: "确认强制立即更新？",
+      forceConfirmDescription:
+        "此操作将跳过等待并立即重启 FireGateway，当前所有活动连接会被直接中断。",
       downloading: "下载中… {percent}%",
       progress: "{percent}%",
       readyHint: "更新已下载完成，可以安装。",

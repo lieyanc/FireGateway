@@ -323,11 +323,14 @@ function TopRulesCard() {
         <CardTitle>{t("dashboard.topRules.title")}</CardTitle>
         <CardDescription>{t("dashboard.topRules.description")}</CardDescription>
         <CardAction>
-          <Button variant="ghost" size="sm" asChild>
-            <Link to="/rules">
-              {t("dashboard.topRules.viewAll")}
-              <ChevronRightIcon data-icon="inline-end" />
-            </Link>
+          <Button
+            variant="ghost"
+            size="sm"
+            nativeButton={false}
+            render={<Link to="/rules" />}
+          >
+            {t("dashboard.topRules.viewAll")}
+            <ChevronRightIcon data-icon="inline-end" />
           </Button>
         </CardAction>
       </CardHeader>
@@ -460,8 +463,8 @@ function QuotaMeter({ used, limit }: { used: number; limit: number }) {
       value={Math.min(100, ratio * 100)}
       className={cn(
         ratio >= 1
-          ? "*:data-[slot=progress-indicator]:bg-destructive"
-          : ratio >= 0.9 && "*:data-[slot=progress-indicator]:bg-warning"
+          ? "**:data-[slot=progress-indicator]:bg-destructive"
+          : ratio >= 0.9 && "**:data-[slot=progress-indicator]:bg-warning"
       )}
     />
   )

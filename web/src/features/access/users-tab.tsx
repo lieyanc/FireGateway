@@ -171,28 +171,30 @@ export function UsersTab() {
                     </TableCell>
                     <TableCell>
                       <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="text-muted-foreground">
-                            {fmt.relative(user.createdAt)}
-                          </span>
+                        <TooltipTrigger
+                          render={<span className="text-muted-foreground" />}
+                        >
+                          {fmt.relative(user.createdAt)}
                         </TooltipTrigger>
                         <TooltipContent>{fmt.dateTime(user.createdAt)}</TooltipContent>
                       </Tooltip>
                     </TableCell>
                     <TableCell className="text-right">
                       <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={t("common.actions.more")}
-                          >
-                            <MoreHorizontalIcon />
-                          </Button>
+                        <DropdownMenuTrigger
+                          render={
+                            <Button
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={t("common.actions.more")}
+                            />
+                          }
+                        >
+                          <MoreHorizontalIcon />
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="min-w-36">
                           <DropdownMenuGroup>
-                            <DropdownMenuItem onSelect={() => setEditing(user)}>
+                            <DropdownMenuItem onClick={() => setEditing(user)}>
                               <PencilIcon />
                               {t("common.actions.edit")}
                             </DropdownMenuItem>
@@ -202,7 +204,7 @@ export function UsersTab() {
                             <DropdownMenuItem
                               variant="destructive"
                               disabled={self}
-                              onSelect={() => setDeleting(user)}
+                              onClick={() => setDeleting(user)}
                             >
                               <Trash2Icon />
                               {t("common.actions.delete")}

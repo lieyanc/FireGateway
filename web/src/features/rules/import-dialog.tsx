@@ -249,8 +249,12 @@ export function ImportRulesDialog({
                       {t("rules.import.paste")}
                     </FieldLabel>
                     <Select
+                      items={Object.fromEntries(
+                        FORMATS.map((f) => [f, t(`rules.import.formats.${f}`)])
+                      )}
                       value={format}
                       onValueChange={(v) => {
+                        if (!v) return
                         setFormat(v as ImportFormat)
                         clearPreview()
                       }}

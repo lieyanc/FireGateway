@@ -411,8 +411,8 @@ func TestProxyURLResolutionAndExportSafety(t *testing.T) {
 	if got := resolveReleaseURL(" Proxy ", "https://mirror.example/ "); got != "https://mirror.example/api/releases/go-gost/gost/latest" {
 		t.Fatalf("proxy release url = %q", got)
 	}
-	if got := resolveReleaseURL("proxy", ""); got != defaultProxyBaseURL+"/api/releases/go-gost/gost/latest" {
-		t.Fatalf("default proxy release url = %q", got)
+	if got := resolveReleaseURL("proxy", ""); got != gostReleaseAPI {
+		t.Fatalf("empty proxy release url = %q, want direct github fallback %q", got, gostReleaseAPI)
 	}
 	rawAsset := "https://github.com/go-gost/gost/releases/download/v3.2.6/gost_3.2.6_linux_amd64.tar.gz"
 	if got := resolveAssetDownloadURL("proxy", "https://mirror.example/", rawAsset); got != "https://mirror.example/download/go-gost/gost/v3.2.6/gost_3.2.6_linux_amd64.tar.gz" {

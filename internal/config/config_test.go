@@ -86,13 +86,15 @@ func TestCompleteMissingFields(t *testing.T) {
 	}
 }
 
-func TestEnvOverridesDefaults(t *testing.T) {
+func TestIgnoresBusinessEnvVars(t *testing.T) {
+	t.Setenv("API_HOST", "0.0.0.0")
 	t.Setenv("API_PORT", "9100")
+	t.Setenv("LOG_LEVEL", "debug")
 	p := filepath.Join(t.TempDir(), "c.json")
 	os.WriteFile(p, []byte(`{"api":{"host":"0.0.0.0"}}`), 0o644)
 	s, _, err := Open(p)
-	if err != nil || s.Get().API.Port != 9100 || s.Get().API.Host != "0.0.0.0" {
-		t.Fatalf("err=%v api=%+v", err, s.Get().API)
+	if err != nil || s.Get().API.Port != 8080 || s.Get().API.Host != "0.0.0.0" || s.Get().Logging.Level != "info" {
+		t.Fatalf("expected env vars to be ignored: err=%v api=%+v logging=%+v", err, s.Get().API, s.Get().Logging)
 	}
 }
 

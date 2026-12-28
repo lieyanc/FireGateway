@@ -266,8 +266,13 @@ function TlsEditorCard({
           <div className="space-y-1.5">
             <Label>{t("gost.tls.modeLabel")}</Label>
             <Select
+              items={{
+                "self-signed": t("gost.tls.modeSelfSigned"),
+                imported: t("gost.tls.modeImported"),
+                external: t("gost.tls.modeExternal"),
+              }}
               value={tlsMode}
-              onValueChange={(v) => setTlsMode(v as GostTLSMode)}
+              onValueChange={(v) => v && setTlsMode(v as GostTLSMode)}
             >
               <SelectTrigger>
                 <SelectValue />
@@ -289,8 +294,12 @@ function TlsEditorCard({
           <div className="space-y-1.5">
             <Label>{t("gost.tls.minVersion")}</Label>
             <Select
+              items={{
+                VersionTLS12: "TLS 1.2+",
+                VersionTLS13: "TLS 1.3 only",
+              }}
               value={minVersion}
-              onValueChange={(v) => setMinVersion(v as GostTLSVersion)}
+              onValueChange={(v) => v && setMinVersion(v as GostTLSVersion)}
             >
               <SelectTrigger>
                 <SelectValue />

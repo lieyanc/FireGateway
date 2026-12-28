@@ -1,3 +1,4 @@
+import * as React from "react"
 import { Link, useMatches, useNavigate, useParams } from "react-router"
 import { useQueryClient } from "@tanstack/react-query"
 import {
@@ -47,8 +48,15 @@ import { LANG_LABELS, LANGS, useI18n, type Lang, type MessageKey } from "@/i18n"
 import { api } from "@/lib/api"
 import { toastError } from "@/lib/errors"
 import { useLiveStatus } from "@/lib/events"
-import { useAuthState, useRule, useSession } from "@/lib/queries"
+import {
+  useAuthState,
+  useRule,
+  useSession,
+  useUpdateStatus,
+  useVersion,
+} from "@/lib/queries"
 import { signedOut } from "@/lib/session"
+import { cn } from "@/lib/utils"
 
 export type RouteHandle = {
   /** Sidebar section this route belongs to; shown as the first crumb. */
@@ -81,8 +89,8 @@ function PageBreadcrumb() {
         {handle.ruleCrumb ? (
           <>
             <BreadcrumbItem className="hidden sm:inline-flex">
-              <BreadcrumbLink asChild>
-                <Link to={handle.sectionPath ?? "/"}>{title}</Link>
+              <BreadcrumbLink render={<Link to={handle.sectionPath ?? "/"} />}>
+                {title}
               </BreadcrumbLink>
             </BreadcrumbItem>
             <BreadcrumbSeparator className="hidden sm:block" />
@@ -97,6 +105,107 @@ function PageBreadcrumb() {
         )}
       </BreadcrumbList>
     </Breadcrumb>
+  )
+}
+
+function UpdateCapsule() {
+  const { t } = useI18n()
+  const { isAdmin } = useSession()
+  const navigate = useNavigate()
+  const version = useVersion()
+  const statusQuery = useUpdateStatus(isAdmin, { idleIntervalMs: 30_000 })
+
+  const currentVersion =
+    statusQuery.data?.currentVersion ?? version.data?.version
+  const firstVersion = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!currentVersion) return
+    if (firstVersion.current === null) firstVersion.current = currentVersion
+    else if (firstVersion.current !== currentVersion) window.location.reload()
+  }, [currentVersion])
+
+  if (!isAdmin) return null
+
+  const snapshot = statusQuery.data
+  const state = snapshot?.state ?? "idle"
+  const hasNewer =
+    !!snapshot?.latestVersion &&
+    snapshot.latestVersion !== snapshot.currentVersion
+
+  let text = currentVersion || "--"
+  let tone: "idle" | "active" | "ready" | "failed" = "idle"
+  switch (state) {
+    case "checking":
+      text = t("shell.update.checking")
+      tone = "active"
+      break
+    case "downloading": {
+      const percent = Math.round(
+        snapshot?.downloadProgress ?? snapshot?.progress ?? 0
+      )
+      text = t("shell.update.downloading", { percent })
+      tone = "active"
+      break
+    }
+    case "waiting":
+      text = t("shell.update.waiting")
+      tone = "active"
+      break
+    case "applying":
+      text = t("shell.update.applying")
+      tone = "active"
+      break
+    case "ready":
+      text = t("shell.update.ready", {
+        version: snapshot?.latestVersion ?? "",
+      }).trim()
+      tone = "ready"
+      break
+    case "failed":
+      text = t("shell.update.failed")
+      tone = "failed"
+      break
+    default:
+      if (hasNewer && snapshot?.latestVersion) {
+        text = t("shell.update.available", { version: snapshot.latestVersion })
+        tone = "ready"
+      }
+      break
+  }
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            variant={tone === "ready" ? "secondary" : "ghost"}
+            size="sm"
+            aria-label={`${t("shell.update.label")} — ${text}`}
+            onClick={() => navigate("/settings/update")}
+            className={cn(
+              "max-w-44",
+              tone === "idle" && "font-normal text-muted-foreground",
+              tone === "ready" && "text-success",
+              tone === "failed" && "text-destructive"
+            )}
+          />
+        }
+      >
+        <span
+          className={cn(
+            "size-2 shrink-0 rounded-full",
+            tone === "ready" && "bg-success",
+            tone === "active" && "animate-pulse bg-primary",
+            tone === "failed" && "bg-destructive",
+            tone === "idle" && "bg-muted-foreground/40"
+          )}
+        />
+        <span className="truncate tabular-nums max-sm:hidden">{text}</span>
+      </TooltipTrigger>
+      <TooltipContent>
+        {t("shell.update.label")} — {text}
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
@@ -134,30 +243,36 @@ function LiveIndicator() {
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <Badge
-          variant={variant}
-          role="status"
-          aria-live="polite"
-          asChild={status === "reconnecting"}
-        >
-          {status === "reconnecting" ? (
-            <button type="button" onClick={reconnectNow}>
-              <span className="size-1.5 rounded-full bg-current" />
-              {label}
-            </button>
-          ) : (
-            <>
-              <span className="relative flex size-1.5">
-                {status === "open" && (
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-60" />
-                )}
-                <span className="relative inline-flex size-1.5 rounded-full bg-current" />
-              </span>
-              <span className="hidden sm:inline">{label}</span>
-            </>
-          )}
-        </Badge>
+      <TooltipTrigger
+        render={
+          <Badge
+            variant={variant}
+            role="status"
+            aria-live="polite"
+            render={
+              status === "reconnecting" ? (
+                <button type="button" onClick={reconnectNow} />
+              ) : undefined
+            }
+          />
+        }
+      >
+        {status === "reconnecting" ? (
+          <>
+            <span className="size-1.5 rounded-full bg-current" />
+            {label}
+          </>
+        ) : (
+          <>
+            <span className="relative flex size-1.5">
+              {status === "open" && (
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-current opacity-60" />
+              )}
+              <span className="relative inline-flex size-1.5 rounded-full bg-current" />
+            </span>
+            <span className="hidden sm:inline">{label}</span>
+          </>
+        )}
       </TooltipTrigger>
       <TooltipContent>{hint}</TooltipContent>
     </Tooltip>
@@ -169,27 +284,37 @@ function LanguageSwitcher() {
   return (
     <DropdownMenu>
       <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" aria-label={t("shell.language")}>
-              <LanguagesIcon />
-            </Button>
-          </DropdownMenuTrigger>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("shell.language")}
+                />
+              }
+            />
+          }
+        >
+          <LanguagesIcon />
         </TooltipTrigger>
         <TooltipContent>{t("shell.language")}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
-        <DropdownMenuLabel>{t("shell.language")}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup
-          value={lang}
-          onValueChange={(value) => setLang(value as Lang)}
-        >
-          {LANGS.map((l) => (
-            <DropdownMenuRadioItem key={l} value={l}>
-              {LANG_LABELS[l]}
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{t("shell.language")}</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={lang}
+            onValueChange={(value) => setLang(value as Lang)}
+          >
+            {LANGS.map((l) => (
+              <DropdownMenuRadioItem key={l} value={l}>
+                {LANG_LABELS[l]}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -204,26 +329,30 @@ function ThemeToggle() {
   return (
     <DropdownMenu>
       <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={t("shell.theme.label")}
-            >
-              <Icon />
-            </Button>
-          </DropdownMenuTrigger>
+        <TooltipTrigger
+          render={
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("shell.theme.label")}
+                />
+              }
+            />
+          }
+        >
+          <Icon />
         </TooltipTrigger>
         <TooltipContent>{t("shell.theme.label")}</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
-        <DropdownMenuLabel>{t("shell.theme.label")}</DropdownMenuLabel>
         <DropdownMenuGroup>
+          <DropdownMenuLabel>{t("shell.theme.label")}</DropdownMenuLabel>
           {(["light", "dark", "system"] as Theme[]).map((value) => {
             const ItemIcon = THEME_ICONS[value]
             return (
-              <DropdownMenuItem key={value} onSelect={() => setTheme(value)}>
+              <DropdownMenuItem key={value} onClick={() => setTheme(value)}>
                 <ItemIcon />
                 {t(`shell.theme.${value}`)}
                 {theme === value && <CheckIcon className="ml-auto" />}
@@ -259,44 +388,49 @@ function UserMenu() {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label={t("shell.user.menu")}>
-          <UserIcon data-icon="inline-start" />
-          <span className="hidden max-w-32 truncate md:inline">{username}</span>
-        </Button>
+      <DropdownMenuTrigger
+        render={
+          <Button variant="ghost" size="sm" aria-label={t("shell.user.menu")} />
+        }
+      >
+        <UserIcon data-icon="inline-start" />
+        <span className="hidden max-w-32 truncate md:inline">{username}</span>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-48">
-        <DropdownMenuLabel className="flex flex-col">
-          <span className="text-xs font-normal text-muted-foreground">
-            {t("shell.user.signedInAs")}
-          </span>
-          <span className="truncate">{username}</span>
-          {auth.data?.role && (
-            <span className="truncate text-xs font-normal text-muted-foreground">
-              {isAdmin
-                ? t("shell.user.admin")
-                : t("shell.user.member", { tenant: tenantName || tenantId || "–" })}
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="flex flex-col">
+            <span className="text-xs font-normal text-muted-foreground">
+              {t("shell.user.signedInAs")}
             </span>
-          )}
-        </DropdownMenuLabel>
+            <span className="truncate">{username}</span>
+            {auth.data?.role && (
+              <span className="truncate text-xs font-normal text-muted-foreground">
+                {isAdmin
+                  ? t("shell.user.admin")
+                  : t("shell.user.member", {
+                      tenant: tenantName || tenantId || "–",
+                    })}
+              </span>
+            )}
+          </DropdownMenuLabel>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem asChild>
-            <Link to="/settings/account">
-              <KeyRoundIcon />
-              {t("shell.user.changePassword")}
-            </Link>
+          <DropdownMenuItem render={<Link to="/settings/account" />}>
+            <KeyRoundIcon />
+            {t("shell.user.changePassword")}
           </DropdownMenuItem>
-          <DropdownMenuItem asChild>
-            <Link to="/settings/tokens">
-              <KeySquareIcon />
-              {t("shell.user.apiTokens")}
-            </Link>
+          <DropdownMenuItem render={<Link to="/settings/tokens" />}>
+            <KeySquareIcon />
+            {t("shell.user.apiTokens")}
           </DropdownMenuItem>
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
-          <DropdownMenuItem variant="destructive" onSelect={() => void logout()}>
+          <DropdownMenuItem
+            variant="destructive"
+            onClick={() => void logout()}
+          >
             <LogOutIcon />
             {t("shell.user.logout")}
           </DropdownMenuItem>
@@ -311,10 +445,14 @@ export function SiteHeader() {
   return (
     <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:px-4">
       <SidebarTrigger className="-ml-1" aria-label={t("shell.toggleSidebar")} />
-      <Separator orientation="vertical" className="mr-1 data-[orientation=vertical]:h-4" />
+      <Separator
+        orientation="vertical"
+        className="mr-1 h-4 data-vertical:self-center"
+      />
       <PageBreadcrumb />
       <div className="ml-auto flex items-center gap-1">
         <LiveIndicator />
+        <UpdateCapsule />
         <LanguageSwitcher />
         <ThemeToggle />
         <UserMenu />

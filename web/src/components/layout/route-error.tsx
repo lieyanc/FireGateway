@@ -47,8 +47,8 @@ export function RouteError() {
             <RotateCwIcon data-icon="inline-start" />
             {t("shell.reload")}
           </Button>
-          <Button variant="outline" asChild>
-            <Link to="/">{t("shell.notFound.home")}</Link>
+          <Button variant="outline" nativeButton={false} render={<Link to="/" />}>
+            {t("shell.notFound.home")}
           </Button>
         </EmptyContent>
       </Empty>

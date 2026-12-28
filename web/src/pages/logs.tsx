@@ -103,30 +103,29 @@ function ServerLevelSelect() {
 
   return (
     <Tooltip>
-      <TooltipTrigger asChild>
-        <div className="flex items-center gap-2">
-          <span className="hidden text-sm text-muted-foreground sm:inline">
-            {t("logs.serverLevel")}
-          </span>
-          <Select
-            value={query.data?.level ?? ""}
-            onValueChange={(v) => mutation.mutate(v)}
-            disabled={!query.data || mutation.isPending}
-          >
-            <SelectTrigger className="w-32" aria-label={t("logs.serverLevel")}>
-              <SelectValue placeholder="…" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {levels.map((l) => (
-                  <SelectItem key={l} value={l}>
-                    {label(l)}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
+      <TooltipTrigger render={<div className="flex items-center gap-2" />}>
+        <span className="hidden text-sm text-muted-foreground sm:inline">
+          {t("logs.serverLevel")}
+        </span>
+        <Select
+          items={Object.fromEntries(levels.map((l) => [l, label(l)]))}
+          value={query.data?.level ?? null}
+          onValueChange={(v) => v && mutation.mutate(v)}
+          disabled={!query.data || mutation.isPending}
+        >
+          <SelectTrigger className="w-32" aria-label={t("logs.serverLevel")}>
+            <SelectValue placeholder="…" />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectGroup>
+              {levels.map((l) => (
+                <SelectItem key={l} value={l}>
+                  {label(l)}
+                </SelectItem>
+              ))}
+            </SelectGroup>
+          </SelectContent>
+        </Select>
       </TooltipTrigger>
       <TooltipContent>{t("logs.serverLevelHint")}</TooltipContent>
     </Tooltip>
@@ -422,8 +421,14 @@ export default function LogsPage() {
         actions={
           <>
             <Select
+              items={Object.fromEntries([
+                [DEFAULT, t("logs.levelDefault")],
+                ...LEVELS.map((l) => [l, label(l)] as const),
+              ])}
               value={level ?? DEFAULT}
-              onValueChange={(v) => setLevel(v === DEFAULT ? undefined : (v as ViewLevel))}
+              onValueChange={(v) =>
+                v && setLevel(v === DEFAULT ? undefined : (v as ViewLevel))
+              }
             >
               <SelectTrigger className="w-40" aria-label={t("logs.viewLevel")}>
                 <SelectValue />

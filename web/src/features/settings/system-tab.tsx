@@ -319,7 +319,11 @@ function LoggingSection({ value }: { value: Settings["logging"] }) {
           render={({ field }) => (
             <Field>
               <FieldLabel htmlFor="log-level">{t("settings.system.logging.level")}</FieldLabel>
-              <Select value={field.value} onValueChange={field.onChange}>
+              <Select
+                items={Object.fromEntries(levels.map((l) => [l, levelLabel(t, l)]))}
+                value={field.value}
+                onValueChange={(v) => v && field.onChange(v)}
+              >
                 <SelectTrigger id="log-level" className="w-full sm:w-48">
                   <SelectValue />
                 </SelectTrigger>

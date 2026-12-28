@@ -16,7 +16,7 @@ createRoot(document.getElementById("root")!).render(
     <ThemeProvider>
       <I18nProvider>
         <QueryClientProvider client={queryClient}>
-          <TooltipProvider delayDuration={300}>
+          <TooltipProvider delay={300}>
             <RouterProvider router={router} />
             <Toaster richColors closeButton position="top-right" />
           </TooltipProvider>

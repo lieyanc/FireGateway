@@ -142,7 +142,15 @@ function RulesPageContent() {
             aria-label={t("rules.searchPlaceholder")}
           />
         </InputGroup>
-        <Select value={type} onValueChange={(v) => setType(v as RuleType | typeof ALL)}>
+        <Select
+          items={{
+            [ALL]: t("rules.filters.allTypes"),
+            tcp: t("common.ruleType.tcp"),
+            udp: t("common.ruleType.udp"),
+          }}
+          value={type}
+          onValueChange={(v) => v && setType(v as RuleType | typeof ALL)}
+        >
           <SelectTrigger className="w-[calc(50%-0.25rem)] sm:w-36" aria-label={t("rules.filters.type")}>
             <SelectValue />
           </SelectTrigger>
@@ -157,7 +165,14 @@ function RulesPageContent() {
             </SelectGroup>
           </SelectContent>
         </Select>
-        <Select value={state} onValueChange={(v) => setState(v as RuleState | typeof ALL)}>
+        <Select
+          items={Object.fromEntries([
+            [ALL, t("rules.filters.allStates")],
+            ...RULE_STATES.map((s) => [s, t(`common.ruleState.${s}`)] as const),
+          ])}
+          value={state}
+          onValueChange={(v) => v && setState(v as RuleState | typeof ALL)}
+        >
           <SelectTrigger className="w-[calc(50%-0.25rem)] sm:w-40" aria-label={t("rules.filters.state")}>
             <SelectValue />
           </SelectTrigger>

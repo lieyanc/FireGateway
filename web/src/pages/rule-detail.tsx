@@ -106,11 +106,13 @@ function RuleDetail({ id }: { id: string }) {
               <EmptyDescription>{t("rules.detail.notFoundHint")}</EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
-              <Button asChild variant="outline">
-                <Link to="/rules">
-                  <ArrowLeftIcon data-icon="inline-start" />
-                  {t("rules.detail.backToRules")}
-                </Link>
+              <Button
+                variant="outline"
+                nativeButton={false}
+                render={<Link to="/rules" />}
+              >
+                <ArrowLeftIcon data-icon="inline-start" />
+                {t("rules.detail.backToRules")}
               </Button>
             </EmptyContent>
           </Empty>

@@ -26,10 +26,9 @@ import (
 )
 
 const (
-	gostRepo            = "go-gost/gost"
-	gostReleaseAPI      = "https://api.github.com/repos/" + gostRepo + "/releases/latest"
-	defaultProxyBaseURL = "https://dl.repo.chycloud.top"
-	maxArchiveBytes     = 128 << 20
+	gostRepo        = "go-gost/gost"
+	gostReleaseAPI  = "https://api.github.com/repos/" + gostRepo + "/releases/latest"
+	maxArchiveBytes = 128 << 20
 )
 
 // BinaryInfo describes the detected GOST executable.
@@ -304,21 +303,17 @@ func releaseAssetName(ver, goos, goarch string) (string, error) {
 }
 
 func normalizeProxyBase(proxyBase string) string {
-	base := strings.TrimRight(strings.TrimSpace(proxyBase), "/")
-	if base == "" {
-		return defaultProxyBaseURL
-	}
-	return base
+	return strings.TrimRight(strings.TrimSpace(proxyBase), "/")
 }
 
-func useProxySource(source string) bool {
-	return strings.EqualFold(strings.TrimSpace(source), "proxy")
+func useProxySource(source, proxyBase string) bool {
+	return strings.EqualFold(strings.TrimSpace(source), "proxy") && normalizeProxyBase(proxyBase) != ""
 }
 
 // resolveReleaseURL returns the release metadata URL aligned with FireGateway's
 // proxy mirror convention (<ProxyBaseURL>/api/releases/<owner>/<repo>/latest).
 func resolveReleaseURL(source, proxyBase string) string {
-	if !useProxySource(source) {
+	if !useProxySource(source, proxyBase) {
 		return gostReleaseAPI
 	}
 	return normalizeProxyBase(proxyBase) + "/api/releases/" + gostRepo + "/latest"
@@ -327,7 +322,7 @@ func resolveReleaseURL(source, proxyBase string) string {
 // resolveAssetDownloadURL maps a GitHub browser_download_url onto FireGateway's
 // proxy mirror convention (<ProxyBaseURL>/download/<owner>/<repo>/<tag>/<asset>).
 func resolveAssetDownloadURL(source, proxyBase, browserURL string) string {
-	if !useProxySource(source) {
+	if !useProxySource(source, proxyBase) {
 		return browserURL
 	}
 	const ghPrefix = "https://github.com/"

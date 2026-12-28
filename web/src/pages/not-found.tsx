@@ -25,8 +25,8 @@ export default function NotFoundPage() {
           <EmptyDescription>{t("shell.notFound.description")}</EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
-          <Button asChild>
-            <Link to="/">{t("shell.notFound.home")}</Link>
+          <Button nativeButton={false} render={<Link to="/" />}>
+            {t("shell.notFound.home")}
           </Button>
         </EmptyContent>
       </Empty>

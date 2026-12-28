@@ -168,7 +168,19 @@ export function ConnectionsPanel({
           />
         </InputGroup>
         {!fixed && (
-          <Select value={ruleFilter ?? ALL} onValueChange={setRuleFilter}>
+          <Select
+            items={Object.fromEntries([
+              [ALL, t("connections.allRules")],
+              ...(rules.data?.map((r) => [r.id, r.name || r.id] as const) ?? []),
+              ...(ruleFilter &&
+              rules.data &&
+              !rules.data.some((r) => r.id === ruleFilter)
+                ? [[ruleFilter, ruleFilter] as const]
+                : []),
+            ])}
+            value={ruleFilter ?? ALL}
+            onValueChange={(v) => v && setRuleFilter(v)}
+          >
             <SelectTrigger
               className="w-full sm:w-52"
               aria-label={t("connections.ruleFilter")}
@@ -205,20 +217,22 @@ export function ConnectionsPanel({
               : t("connections.count", { count: items.length })}
           </span>
           <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-pressed={!paused}
-                onClick={() => setPaused((p) => !p)}
-              >
-                {paused ? (
-                  <PlayIcon data-icon="inline-start" />
-                ) : (
-                  <PauseIcon data-icon="inline-start" />
-                )}
-                {paused ? t("common.actions.resume") : t("common.actions.pause")}
-              </Button>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-pressed={!paused}
+                  onClick={() => setPaused((p) => !p)}
+                />
+              }
+            >
+              {paused ? (
+                <PlayIcon data-icon="inline-start" />
+              ) : (
+                <PauseIcon data-icon="inline-start" />
+              )}
+              {paused ? t("common.actions.resume") : t("common.actions.pause")}
             </TooltipTrigger>
             <TooltipContent>
               {paused ? t("connections.refreshPaused") : t("connections.refreshing")}
